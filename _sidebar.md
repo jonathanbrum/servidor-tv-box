@@ -16,6 +16,7 @@
   * [🎮 Ideias: Jogos, Git e Smart Home](docs/06-arquitetura-homelab-e-servicos.md)
   * [📺 Kiosk Holyrics (Monitor de Igreja)](docs/16-projeto-kiosk-holyrics-monitor-igreja.md)
   * [📹 CFTV Dashboard (Câmeras e Modo TV)](docs/18-projeto-cftv-dashboard-cameras-locais.md)
+  * [🖥️ Monitor (Gerenciador de Tarefas & Energia)](docs/20-projeto-monitor-gerenciador-tarefas.md)
 
 * <details><summary><strong>🔧 Instalação da TV Box (Arquivo)</strong></summary>
 

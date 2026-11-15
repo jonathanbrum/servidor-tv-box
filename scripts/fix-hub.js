@@ -4,6 +4,18 @@ const path = require('path');
 
 const cleanProjects = [
   {
+    id: "proj_1794365355346",
+    nome: "Hub de Projetos",
+    icone: "🌐",
+    categoria: "Sistema",
+    status: "online",
+    descricao: "Este Hub. <br/>\nHub com todos os nosso projetos.",
+    detalhes: "",
+    url_local: "http://tvbox.local:8090/hub/",
+    url_publica: "https://tvbox.tailb6e36d.ts.net:8443/hub/",
+    notas: "Use para copiar os links pois fica em um ambiente seguro (https)."
+  },
+  {
     id: "casaos",
     nome: "CasaOS (Painel Geral)",
     icone: "🏠",
@@ -14,6 +26,18 @@ const cleanProjects = [
     url_local: "http://tvbox.local",
     url_publica: "https://tvbox.tailb6e36d.ts.net/",
     notas: "Login e senha configurados na instalação inicial."
+  },
+  {
+    id: "monitor_tarefas",
+    nome: "Monitor & Energia (Task Manager)",
+    icone: "📊",
+    categoria: "Sistema",
+    status: "online",
+    descricao: "Gerenciador de Tarefas estilo Windows 11 com gráficos em tempo real (CPU, RAM/ZRAM/Swap, Discos, Rede), Containers, Wattímetro da Tomadinha Tuya e Desligamento Seguro agendado.",
+    detalhes: "Porta 1888 | Python 3 nativo | ~12 MB RAM | Wattímetro Tuya",
+    url_local: "http://tvbox.local:1888",
+    url_publica: "",
+    notas: "Modo Seguro: desliga o Linux (poweroff) e corta a energia da Tomadinha 90s depois."
   },
   {
     id: "filebrowser",

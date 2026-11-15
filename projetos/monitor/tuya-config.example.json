@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "accessId": "SUA_TUYA_ACCESS_ID",
+  "accessSecret": "SUA_TUYA_ACCESS_SECRET",
+  "baseUrl": "https://openapi.tuyaus.com",
+  "homeId": "305545691",
+  "deviceId": "SEU_DEVICE_ID_TOMADINHA",
+  "deviceName": "Tomadinha",
+  "kwhPrice": 0.92,
+  "enableWattLock": true,
+  "safeMaxWatts": 2.0,
+  "autoCutOnPoweroff": true,
+  "delayAfterShutdownSec": 90
+}

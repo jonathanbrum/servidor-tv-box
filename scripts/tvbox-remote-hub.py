@@ -81,7 +81,9 @@ state = {
     "record_buffer": [],
     "events_log": [],
     "sse_clients": [],
-    "current_led_color": "blue" # 'blue' ou 'red'
+    "current_led_color": "blue", # 'blue' ou 'red'
+    "led_pattern_seq": 0,
+    "led_pattern_until": 0
 }
 
 default_actions = [
@@ -127,9 +129,35 @@ default_actions = [
     }
 ]
 
+default_led_feedback = {
+    "idle_color": "blue",
+    "ir_receive": {
+        "enabled": True,
+        "color": "red",
+        "duration_ms": 200,
+        "blinks": 1,
+        "gap_ms": 100
+    },
+    "action_success": {
+        "enabled": True,
+        "color": "red",
+        "duration_ms": 150,
+        "blinks": 2,
+        "gap_ms": 120
+    },
+    "blocked_or_unmapped": {
+        "enabled": True,
+        "color": "red",
+        "duration_ms": 500,
+        "blinks": 1,
+        "gap_ms": 120
+    }
+}
+
 default_config = {
     "debounce_ms": 300,
     "led_pin": 229,
+    "led_feedback": default_led_feedback,
     "security_sequence": {
         "enabled": True,
         "sequence": ["1", "2", "3"],
@@ -188,38 +216,89 @@ def set_led_color(color):
         except Exception:
             return False
 
-def pulse_ir_feedback(duration=0.12):
-    """Pisca para vermelho por um breve instante ao ler o controle e volta para azul"""
-    def _pulse():
-        set_led_color("red")
-        time.sleep(duration)
-        if not state.get("is_unlocked", False):
-            set_led_color("blue")
-    threading.Thread(target=_pulse, daemon=True).start()
+def get_led_feedback_cfg():
+    fb = current_config.get("led_feedback")
+    if not isinstance(fb, dict):
+        return default_led_feedback
+    return fb
+
+def get_idle_led_color():
+    c = get_led_feedback_cfg().get("idle_color", "blue")
+    return "red" if c == "red" else "blue"
+
+def play_led_pattern(pattern_key="ir_receive", override_cfg=None, force=False):
+    """Executa um padrão configurável de piscada no LED bicolor sem bloquear a thread chamadora."""
+    if not force and state.get("is_unlocked", False):
+        return
+
+    fb = get_led_feedback_cfg()
+    pat = override_cfg if isinstance(override_cfg, dict) else fb.get(pattern_key, default_led_feedback.get(pattern_key, {}))
+    if not force and not pat.get("enabled", True):
+        return
+
+    idle_color = get_idle_led_color()
+    pulse_color = "red" if pat.get("color", "red") == "red" else "blue"
+    if pulse_color == idle_color:
+        pulse_color = "red" if idle_color == "blue" else "blue"
+
+    blinks = max(1, min(10, int(pat.get("blinks", 1))))
+    dur_s = max(0.04, min(3.0, float(pat.get("duration_ms", 200)) / 1000.0))
+    gap_s = max(0.04, min(2.0, float(pat.get("gap_ms", 100)) / 1000.0))
+    total_s = blinks * dur_s + max(0, blinks - 1) * gap_s
+
+    with state_lock:
+        state["led_pattern_seq"] = state.get("led_pattern_seq", 0) + 1
+        my_seq = state["led_pattern_seq"]
+        state["led_pattern_until"] = time.time() + total_s + 0.15
+
+    def _run():
+        for i in range(blinks):
+            if state.get("led_pattern_seq") != my_seq or (not force and state.get("is_unlocked", False)):
+                return
+            set_led_color(pulse_color)
+            time.sleep(dur_s)
+            if state.get("led_pattern_seq") != my_seq or (not force and state.get("is_unlocked", False)):
+                return
+            set_led_color(idle_color)
+            if i < blinks - 1:
+                time.sleep(gap_s)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+def pulse_ir_feedback(duration=None):
+    """Pisca conforme o padrão configurado de recepção IR."""
+    if duration is not None:
+        play_led_pattern("ir_receive", override_cfg={"enabled": True, "color": "red", "duration_ms": int(duration * 1000), "blinks": 1, "gap_ms": 100})
+    else:
+        play_led_pattern("ir_receive")
 
 def unlock_blinker_worker():
-    """Pisca o LED bicolor lentamente enquanto a trava estiver desbloqueada, voltando para azul fixo ao bloquear."""
+    """Pisca o LED bicolor lentamente enquanto a trava estiver desbloqueada, voltando para a cor em repouso ao bloquear."""
     while True:
         try:
             now = time.time()
+            idle_color = get_idle_led_color()
             if state.get("is_unlocked", False) and now < state.get("unlock_expires", 0):
+                if now <= state.get("led_pattern_until", 0):
+                    time.sleep(0.1)
+                    continue
                 set_led_color("red")
                 time.sleep(0.45)
-                if state.get("is_unlocked", False) and time.time() < state.get("unlock_expires", 0):
+                if state.get("is_unlocked", False) and time.time() < state.get("unlock_expires", 0) and time.time() > state.get("led_pattern_until", 0):
                     set_led_color("blue")
                     time.sleep(0.45)
             else:
                 if state.get("is_unlocked", False) and now >= state.get("unlock_expires", 0):
                     with state_lock:
                         state["is_unlocked"] = False
-                    set_led_color("blue")
+                    set_led_color(idle_color)
                     broadcast_sse({"type": "lock_update", "status": get_lock_status()})
                     log_event("SYS", "Trava de Segurança", "🔒 Tempo esgotado: Controle Bloqueado automaticamente.", "warning", is_mapped=True)
                 
-                if state.get("current_led_color") != "blue" and not state.get("is_unlocked", False):
+                if now > state.get("led_pattern_until", 0) and state.get("current_led_color") != idle_color and not state.get("is_unlocked", False):
                     time.sleep(0.15)
-                    if not state.get("is_unlocked", False):
-                        set_led_color("blue")
+                    if time.time() > state.get("led_pattern_until", 0) and not state.get("is_unlocked", False):
+                        set_led_color(get_idle_led_color())
                 time.sleep(0.2)
         except Exception:
             time.sleep(1)
@@ -238,6 +317,12 @@ def load_config():
                     cfg["buttons"] = default_config["buttons"]
                 if "custom_sequences" not in cfg:
                     cfg["custom_sequences"] = []
+                if "led_feedback" not in cfg or not isinstance(cfg["led_feedback"], dict):
+                    cfg["led_feedback"] = json.loads(json.dumps(default_led_feedback))
+                else:
+                    for k, v in default_led_feedback.items():
+                        if k not in cfg["led_feedback"]:
+                            cfg["led_feedback"][k] = json.loads(json.dumps(v))
                 return cfg
         except Exception as e:
             print(f"[RemoteHub] Erro lendo config: {e}")
@@ -357,9 +442,21 @@ def run_action_by_id(action_id, button_name="Manual", scancode="SYS", button_id=
                 desc = "🛑 Desligando servidor... (LED vermelho de Standby aceso)"
                 log_event(scancode, button_name, desc, "warning", button_id)
                 set_led_color("red")
+                try:
+                    import urllib.request
+                    req = urllib.request.Request(
+                        "http://127.0.0.1:1888/api/monitor/shutdown/hook",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    urllib.request.urlopen(req, timeout=4).read()
+                except Exception as hook_err:
+                    print(f"[RemoteHub] Aviso ao chamar hook Tuya do Monitor: {hook_err}")
                 time.sleep(1.2)
                 subprocess.run(["sync"])
                 subprocess.run(["sync"])
+                subprocess.run(["sdparm", "--command=stop", "/dev/sda"], stderr=subprocess.DEVNULL)
                 subprocess.run(["hdparm", "-y", "/dev/sda"], stderr=subprocess.DEVNULL)
                 time.sleep(1.0)
                 subprocess.run(["systemctl", "poweroff"])
@@ -373,6 +470,7 @@ def run_action_by_id(action_id, button_name="Manual", scancode="SYS", button_id=
                 subprocess.run("sync && echo 3 > /proc/sys/vm/drop_caches", shell=True)
                 desc = "🧹 Memória RAM limpa (drop_caches 3)"
                 log_event(scancode, button_name, desc, "success", button_id)
+                play_led_pattern("action_success", force=True)
             return {"status": "ok", "msg": desc}
 
         elif act_type == "docker_toggle":
@@ -387,7 +485,9 @@ def run_action_by_id(action_id, button_name="Manual", scancode="SYS", button_id=
                     subprocess.run(["docker", "start", target])
                     desc = f"🐳 Container '{target}' iniciado"
                 log_event(scancode, button_name, desc, "info", button_id)
+                play_led_pattern("action_success", force=True)
                 return {"status": "ok", "msg": desc}
+            play_led_pattern("blocked_or_unmapped", force=True)
             return {"status": "error", "msg": "Nome do container vazio"}
 
         elif act_type == "webhook":
@@ -398,21 +498,41 @@ def run_action_by_id(action_id, button_name="Manual", scancode="SYS", button_id=
                 resp = urllib.request.urlopen(req, timeout=4)
                 desc = f"🌐 Webhook disparado ({resp.status}): {url[:35]}"
                 log_event(scancode, button_name, desc, "success", button_id)
+                play_led_pattern("action_success", force=True)
                 return {"status": "ok", "msg": desc, "http_code": resp.status}
+            play_led_pattern("blocked_or_unmapped", force=True)
             return {"status": "error", "msg": "URL vazia"}
 
-        elif act_type == "shell":
+        elif act_type in ("shell", "bash"):
             cmd = act_cmd.strip()
             if cmd:
-                subprocess.Popen(cmd, shell=True)
-                desc = f"💻 Executado script: {cmd[:30]}..."
-                log_event(scancode, button_name, desc, "info", button_id)
-                return {"status": "ok", "msg": desc}
+                res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20)
+                if res.returncode == 0:
+                    out = (res.stdout or "").strip().splitlines()
+                    summary = out[-1][:45] if out else f"{cmd[:30]}"
+                    desc = f"💻 Executado: {summary}"
+                    log_event(scancode, button_name, desc, "success", button_id)
+                    play_led_pattern("action_success", force=True)
+                    return {"status": "ok", "msg": desc}
+                else:
+                    err = (res.stderr or res.stdout or f"exit {res.returncode}").strip()[:60]
+                    desc = f"Erro ao executar [{act_name}]: {err}"
+                    log_event(scancode, button_name, desc, "error", button_id)
+                    play_led_pattern("blocked_or_unmapped", force=True)
+                    return {"status": "error", "msg": desc}
+            play_led_pattern("blocked_or_unmapped", force=True)
             return {"status": "error", "msg": "Comando vazio"}
+
+        else:
+            desc = f"Tipo de ação desconhecido: '{act_type}'"
+            log_event(scancode, button_name, desc, "error", button_id)
+            play_led_pattern("blocked_or_unmapped", force=True)
+            return {"status": "error", "msg": desc}
 
     except Exception as e:
         desc = f"Erro em [{act_name}]: {str(e)}"
         log_event(scancode, button_name, desc, "error", button_id)
+        play_led_pattern("blocked_or_unmapped", force=True)
         return {"status": "error", "msg": desc}
 
 # --- COMPARADOR FLEXÍVEL DE SEQUÊNCIA ---
@@ -443,7 +563,7 @@ def process_key_event(source, key_id=None, key_name=None, scancode=None):
     
     # 1. Feedback visual e físico imediato se não estiver no ciclo de piscar desbloqueado
     if not state.get("is_unlocked", False):
-        threading.Thread(target=pulse_ir_feedback, daemon=True).start()
+        play_led_pattern("ir_receive")
 
     # Normaliza botão se tivermos o scancode ou id
     matched_btn = None
@@ -530,6 +650,7 @@ def process_key_event(source, key_id=None, key_name=None, scancode=None):
     # 6. Processamento de Ações Associadas ao Botão Individual
     if not matched_btn:
         log_event(canonical_scancode, display_name, "Botão não configurado", "unmapped", canonical_id, is_mapped=False)
+        play_led_pattern("blocked_or_unmapped")
         return
 
     action_id = matched_btn.get("action_id", "none")
@@ -540,6 +661,7 @@ def process_key_event(source, key_id=None, key_name=None, scancode=None):
         if lock_st["locked"]:
             seq_disp = seq_cfg.get("sequence_display", "sua sequência")
             log_event(canonical_scancode, display_name, f"🔒 Bloqueado! Digite [{seq_disp}] para autorizar.", "error", canonical_id, is_mapped=True)
+            play_led_pattern("blocked_or_unmapped")
             return
 
     threading.Thread(target=run_action_by_id, args=(action_id, display_name, canonical_scancode, canonical_id), daemon=True).start()
@@ -549,7 +671,7 @@ def ir_listener_worker():
     global current_config
     last_fire_time = {}
     
-    set_led_color("blue")
+    set_led_color(get_idle_led_color())
     
     while True:
         fd = None
@@ -1263,17 +1385,37 @@ HTML_PAGE = """<!DOCTYPE html>
                         <div style="display:flex; gap:10px; margin-top:10px; flex-wrap:wrap;">
                             <button class="btn btn-primary" onclick="setLedColorWeb('blue')">🔵 Deixar Azul (Modo Ligado / Normal)</button>
                             <button class="btn btn-danger" onclick="setLedColorWeb('red')">🔴 Deixar Vermelho (Modo Standby)</button>
-                            <button class="btn btn-cyan" onclick="testPulseIR()">✨ Simular Piscar IR (Azul ➔ Vermelho)</button>
+                            <button class="btn btn-cyan" onclick="testPulseIR()">✨ Simular Piscar IR</button>
                             <button class="btn btn-secondary" onclick="testAlternate()">🚨 Alternar Cores 4x</button>
                         </div>
                         <div id="ledResultNotice" style="margin-top:10px; font-size:0.85rem; color:#34d399; font-weight:600;"></div>
                     </div>
 
+                    <div style="background: rgba(0,0,0,0.35); padding: 16px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 14px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
+                            <div>
+                                <h4 style="color:#60a5fa; margin:0;">🎛️ Recepção Visual de Comandos (Configurável)</h4>
+                                <p style="color:var(--text-muted); font-size:0.8rem; margin:4px 0 0 0;">Edite como o LED da TV Box pisca para confirmar que o sinal chegou e se a ação funcionou.</p>
+                            </div>
+                            <button class="btn btn-success" onclick="saveLedFeedbackConfig()">💾 Salvar Recepção Visual</button>
+                        </div>
+
+                        <div class="form-group" style="margin-bottom:14px; max-width:320px;">
+                            <label>Cor em Repouso (Sistema Ligado)</label>
+                            <select id="ledIdleColor">
+                                <option value="blue">🔵 Azul (Padrão)</option>
+                                <option value="red">🔴 Vermelho</option>
+                            </select>
+                        </div>
+
+                        <div id="ledPatternsContainer" style="display:flex; flex-direction:column; gap:10px;"></div>
+                    </div>
+
                     <div style="padding: 14px; background: rgba(59, 130, 246, 0.08); border-left: 4px solid var(--primary); border-radius: 8px; font-size: 0.85rem; color: #cbd5e1; line-height: 1.6;">
-                        <strong>✨ Como o seu LED Bicolor opera agora automaticamente:</strong><br>
-                        • <strong>Quando o Linux está ligado:</strong> O pino 229 é colocado em <code>1</code>, mantendo a luz <strong>AZUL</strong> acesa.<br>
-                        • <strong>Quando você aperta qualquer tecla no controle remoto:</strong> A luz pisca em <strong>VERMELHO</strong> por 120ms e volta para o Azul imediatamente (feedback do Android original).<br>
-                        • <strong>Quando você desliga o servidor (botão Power):</strong> O pino 229 é colocado em <code>0</code>, travando a luz em <strong>VERMELHO</strong> fixo para indicar que a TV Box está em Standby!
+                        <strong>✨ Dica de Uso:</strong><br>
+                        • Configure <strong>Ação Executada com Sucesso</strong> com <code>2</code> ou <code>3</code> piscadas para ter certeza de longe que o comando rodou.<br>
+                        • Configure <strong>Bloqueado / Sem Ação</strong> com uma piscada mais longa (ex: <code>500 ms</code>) para saber quando a trava impediu o comando.<br>
+                        • Ao desligar o servidor (botão Power), o LED trava em <strong>VERMELHO</strong> fixo indicando Standby.
                     </div>
                 </div>
 
@@ -1902,6 +2044,104 @@ HTML_PAGE = """<!DOCTYPE html>
             document.getElementById('ledResultNotice').innerText = data.msg || 'OK';
         }
 
+        const LED_PATTERN_META = [
+            { key: 'ir_receive', title: '📡 Tecla Recebida (Sinal IR)', desc: 'Pisca assim que o sensor recebe qualquer tecla do controle.' },
+            { key: 'action_success', title: '✅ Ação Executada com Sucesso', desc: 'Confirma visualmente que o comando ou combo realmente rodou.' },
+            { key: 'blocked_or_unmapped', title: '🔒 Bloqueado pela Trava / Sem Ação', desc: 'Alerta quando a tecla está bloqueada ou não tem função atribuída.' }
+        ];
+
+        function getDefaultLedFeedback() {
+            return {
+                idle_color: 'blue',
+                ir_receive: { enabled: true, color: 'red', duration_ms: 200, blinks: 1, gap_ms: 100 },
+                action_success: { enabled: true, color: 'red', duration_ms: 150, blinks: 2, gap_ms: 120 },
+                blocked_or_unmapped: { enabled: true, color: 'red', duration_ms: 500, blinks: 1, gap_ms: 120 }
+            };
+        }
+
+        function renderLedFeedbackConfig() {
+            const defaults = getDefaultLedFeedback();
+            const fb = Object.assign({}, defaults, currentConfig.led_feedback || {});
+            const idleEl = document.getElementById('ledIdleColor');
+            if (idleEl) idleEl.value = fb.idle_color === 'red' ? 'red' : 'blue';
+
+            const container = document.getElementById('ledPatternsContainer');
+            if (!container) return;
+
+            container.innerHTML = LED_PATTERN_META.map(meta => {
+                const pat = Object.assign({}, defaults[meta.key], fb[meta.key] || {});
+                return `<div style="background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:10px; padding:12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                        <div>
+                            <strong style="font-size:0.9rem;">${meta.title}</strong>
+                            <div style="font-size:0.75rem; color:var(--text-muted);">${meta.desc}</div>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:10px;">
+                            <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer;">
+                                <input type="checkbox" id="led_${meta.key}_enabled" ${pat.enabled !== false ? 'checked' : ''}>
+                                <span>Ativado</span>
+                            </label>
+                            <button class="btn btn-cyan" style="padding:4px 10px; font-size:0.75rem;" onclick="testLedPattern('${meta.key}')">✨ Testar</button>
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:10px;">
+                        <div class="form-group" style="margin:0;">
+                            <label style="font-size:0.75rem;">Cor da Piscada</label>
+                            <select id="led_${meta.key}_color">
+                                <option value="red" ${pat.color !== 'blue' ? 'selected' : ''}>🔴 Vermelho</option>
+                                <option value="blue" ${pat.color === 'blue' ? 'selected' : ''}>🔵 Azul</option>
+                            </select>
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                            <label style="font-size:0.75rem;">Qtd. Piscadas</label>
+                            <input type="number" id="led_${meta.key}_blinks" min="1" max="10" value="${pat.blinks || 1}">
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                            <label style="font-size:0.75rem;">Duração (ms)</label>
+                            <input type="number" id="led_${meta.key}_duration" min="50" max="3000" step="50" value="${pat.duration_ms || 200}">
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                            <label style="font-size:0.75rem;">Intervalo (ms)</label>
+                            <input type="number" id="led_${meta.key}_gap" min="50" max="2000" step="50" value="${pat.gap_ms || 100}">
+                        </div>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        function collectLedFeedbackFromUI() {
+            const fb = {
+                idle_color: (document.getElementById('ledIdleColor')?.value === 'red') ? 'red' : 'blue'
+            };
+            for (const meta of LED_PATTERN_META) {
+                fb[meta.key] = {
+                    enabled: !!document.getElementById(`led_${meta.key}_enabled`)?.checked,
+                    color: document.getElementById(`led_${meta.key}_color`)?.value === 'blue' ? 'blue' : 'red',
+                    blinks: Math.max(1, Math.min(10, parseInt(document.getElementById(`led_${meta.key}_blinks`)?.value || '1', 10))),
+                    duration_ms: Math.max(50, Math.min(3000, parseInt(document.getElementById(`led_${meta.key}_duration`)?.value || '200', 10))),
+                    gap_ms: Math.max(50, Math.min(2000, parseInt(document.getElementById(`led_${meta.key}_gap`)?.value || '100', 10)))
+                };
+            }
+            return fb;
+        }
+
+        async function saveLedFeedbackConfig() {
+            currentConfig.led_feedback = collectLedFeedbackFromUI();
+            await saveConfigToServer();
+            document.getElementById('ledResultNotice').innerText = '✅ Recepção visual salva e aplicada na TV Box!';
+        }
+
+        async function testLedPattern(patternKey) {
+            const fb = collectLedFeedbackFromUI();
+            const res = await fetch('/api/led/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode: 'pattern', pattern_key: patternKey, pattern: fb[patternKey], idle_color: fb.idle_color })
+            });
+            const data = await res.json();
+            document.getElementById('ledResultNotice').innerText = data.msg || 'OK';
+        }
+
         // ==========================================
         // CARREGAMENTO E SINCRONIZAÇÃO
         // ==========================================
@@ -1917,6 +2157,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 renderCombosList();
                 renderActiveSequenceBadges();
                 updateVirtualRemoteMappingVisuals();
+                renderLedFeedbackConfig();
                 
                 const seq = currentConfig.security_sequence || {};
                 document.getElementById('seqEnabled').value = seq.enabled ? 'true' : 'false';
@@ -2405,6 +2646,8 @@ class RemoteHubHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/config":
             current_config = data
             save_config(current_config)
+            if not state.get("is_unlocked", False):
+                set_led_color(get_idle_led_color())
             broadcast_sse({"type": "lock_update", "status": get_lock_status()})
             resp = json.dumps({"status": "ok"}).encode("utf-8")
             self.send_response(200)
@@ -2487,8 +2730,15 @@ class RemoteHubHandler(BaseHTTPRequestHandler):
                     set_led_color("red")
                     msg = "🔴 TV Box no modo STANDBY: LED Vermelho ativo (Pino 229 = 0)"
                 elif mode == "pulse_ir":
-                    threading.Thread(target=pulse_ir_feedback, daemon=True).start()
-                    msg = "✨ Simulação de sinal IR: Azul ➔ Vermelho (120ms) ➔ Azul"
+                    play_led_pattern("ir_receive", force=True)
+                    msg = "✨ Simulação de sinal IR executada conforme configuração atual!"
+                elif mode == "pattern":
+                    p_key = data.get("pattern_key", "ir_receive")
+                    p_cfg = data.get("pattern")
+                    play_led_pattern(p_key, override_cfg=p_cfg, force=True)
+                    blinks = (p_cfg or {}).get("blinks", 1)
+                    dur = (p_cfg or {}).get("duration_ms", 200)
+                    msg = f"✨ Testando padrão [{p_key}]: {blinks}x piscada(s) de {dur}ms"
                 elif mode == "blink_alternate":
                     def alt():
                         for _ in range(4):

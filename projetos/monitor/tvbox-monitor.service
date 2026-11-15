@@ -1,0 +1,18 @@
+[Unit]
+Description=TV Box Monitor - Gerenciador de Tarefas & Tomadinha Tuya
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/tvbox-monitor/monitor_api.py
+WorkingDirectory=/opt/tvbox-monitor
+Restart=always
+RestartSec=5
+Nice=10
+MemoryMax=45M
+Environment=MONITOR_PORT=1888
+Environment=TUYA_CONFIG_PATH=/etc/tvbox-monitor/tuya.json
+
+[Install]
+WantedBy=multi-user.target

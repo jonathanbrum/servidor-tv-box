@@ -87,12 +87,15 @@ A placa da TV Box `X96Q v5.1` possui um LED frontal duplo (**Bicolor**) comutado
 - **Lógica de Hardware Complementar:**
   - **Pino 229 = `1` (HIGH) ➔ LED AZUL:** Indica que o sistema Linux está ligado e operando normalmente.
   - **Pino 229 = `0` (LOW) ➔ LED VERMELHO:** Indica modo **Standby / Desligado**.
-- **Feedback Visual de Sinal IR:** A cada comando recebido do controle remoto (ou clicado no simulador web), o daemon pulsa o pino para `0` (Vermelho) por 120ms e retorna para `1` (Azul). Esse comportamento reproduz exatamente o sinal visual original do Android de fábrica!
+- **Feedback Visual Configurável (Recepção de Comandos):** Na aba **"💡 Luzes Bicolor"** (`http://tvbox.local:1886`), você pode personalizar e testar a cor em repouso (`Azul` ou `Vermelho`) e os padrões de piscada (quantidade de piscadas, duração em `ms`, intervalo e cor) para cada situação:
+  - 📡 **Tecla Recebida (Sinal IR):** Padrão inicial de `1x` piscada de `200ms` ao receber qualquer tecla.
+  - ✅ **Ação Executada com Sucesso:** Padrão inicial de `2x` piscadas de `150ms` para confirmar visualmente que o comando rodou.
+  - 🔒 **Bloqueado pela Trava / Sem Ação:** Padrão inicial de `1x` piscada longa de `500ms` quando a trava impede a ação ou a tecla não possui função.
 - **Indicação de Standby / Desligamento:** Ao executar o comando de desligar (`poweroff`), o daemon aciona o pino em `0` (Vermelho fixo) antes de desmontar os discos, mantendo a TV Box em standby com a luz vermelha contínua.
-- **Aba "💡 Luzes Bicolor" no Painel Web:** Permite testar manualmente as cores:
+- **Controles Manuais na Aba "💡 Luzes Bicolor":**
   - 🔵 **Deixar Azul:** Força estado ativo normal (`val = 1`).
   - 🔴 **Deixar Vermelho:** Força estado de repouso (`val = 0`).
-  - ✨ **Simular Piscar IR:** Dispara o pulso de 120ms (Azul ➔ Vermelho ➔ Azul).
+  - ✨ **Simular Piscar IR / Testar Padrão:** Dispara o padrão configurado para validar visualmente na hora.
   - 🚨 **Alternar Cores 4x:** Efeito de alarme/alerta alternando azul e vermelho.
 
 ---

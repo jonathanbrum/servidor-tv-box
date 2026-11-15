@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TV Box Monitor — Gerenciador de Tarefas</title>
+  <style>
+    :root {
+      --bg: #18181b;
+      --surface: #202024;
+      --surface-2: #27272c;
+      --border: #323238;
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #38bdf8;
+      --cpu: #38bdf8;
+      --mem: #a855f7;
+      --disk: #22c55e;
+      --net: #f59e0b;
+      --power: #facc15;
+      --danger: #ef4444;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .tabs { display: flex; gap: 6px; }
+    .tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      padding: 7px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .tab-btn.active {
+      background: var(--surface-2);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .shutdown-banner {
+      background: rgba(239, 68, 68, 0.14);
+      border-bottom: 1px solid rgba(239, 68, 68, 0.4);
+      padding: 8px 18px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+    }
+    .shutdown-banner.visible { display: flex; }
+    main { flex: 1; display: flex; min-height: 0; }
+    .perf-layout { display: flex; width: 100%; min-height: calc(100vh - 52px); }
+    .sidebar {
+      width: 270px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .nav-card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      width: 100%;
+    }
+    .nav-card:hover { background: var(--surface-2); }
+    .nav-card.active { background: var(--surface-2); border-color: var(--border); }
+    .mini-canvas {
+      width: 64px;
+      height: 40px;
+      border-radius: 4px;
+      background: #121215;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .nav-info { flex: 1; min-width: 0; }
+    .nav-title { font-size: 13px; font-weight: 600; }
+    .nav-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .detail-pane { flex: 1; padding: 20px 24px; overflow-y: auto; }
+    .detail-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .detail-header h1 { font-size: 22px; font-weight: 600; }
+    .detail-header span { font-size: 13px; color: var(--muted); }
+    .chart-box {
+      background: #121215;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 18px;
+    }
+    .chart-box canvas { width: 100%; height: 220px; display: block; }
+    .chart-legend {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .stat-val { font-size: 20px; font-weight: 600; }
+    .stat-extra { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .panel h3 { font-size: 15px; margin-bottom: 10px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, select {
+      background: #121215;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .btn:hover { filter: brightness(1.15); }
+    .btn-primary { background: #0284c7; border-color: #0369a1; }
+    .btn-danger { background: #dc2626; border-color: #b91c1c; }
+    .btn-warn { background: #d97706; border-color: #b45309; }
+
+    .proc-wrap { width: 100%; padding: 18px 24px; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .pill-on { color: #4ade80; font-weight: 600; }
+    .pill-off { color: #f87171; font-weight: 600; }
+
+    @media (max-width: 820px) {
+      .perf-layout { flex-direction: column; }
+      .sidebar {
+        width: 100%;
+        flex-direction: row;
+        overflow-x: auto;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .nav-card { min-width: 175px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>🖥️ TV Box Monitor</span>
+      <span class="badge" id="hdr-host">R001 · ARM64</span>
+      <span class="badge" id="hdr-uptime">Uptime: --</span>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="perf">📊 Desempenho</button>
+      <button class="tab-btn" data-tab="proc">📦 Containers &amp; Processos</button>
+    </div>
+  </header>
+
+  <div class="shutdown-banner" id="shutdown-banner">
+    <span id="shutdown-banner-text">⏳ Desligamento agendado...</span>
+    <button class="btn btn-danger" onclick="cancelShutdown()">Cancelar Desligamento</button>
+  </div>
+
+  <main>
+    <section id="tab-perf" class="perf-layout">
+      <aside class="sidebar">
+        <button class="nav-card active" data-view="cpu">
+          <canvas class="mini-canvas" id="mini-cpu" width="64" height="40"></canvas>
+          <div class="nav-info">
+            <div class="nav-title">CPU</div>
+            <div class="nav-sub" id="sub-cpu">--% · --°C</div>
+          </div>
+        </button>
+        <button class="nav-card" data-view="mem">
+          <canvas class="mini-canvas" id="mini-mem" width="64" height="40"></canvas>
+          <div class="nav-info">
+            <div class="nav-title">Memória</div>
+            <div class="nav-sub" id="sub-mem">-- / -- MB</div>
+          </div>
+        </button>
+        <button class="nav-card" data-view="disk">
+          <canvas class="mini-canvas" id="mini-disk" width="64" height="40"></canvas>
+          <div class="nav-info">
+            <div class="nav-title">Discos</div>
+            <div class="nav-sub" id="sub-disk">--% usado</div>
+          </div>
+        </button>
+        <button class="nav-card" data-view="net">
+          <canvas class="mini-canvas" id="mini-net" width="64" height="40"></canvas>
+          <div class="nav-info">
+            <div class="nav-title">Rede</div>
+            <div class="nav-sub" id="sub-net">↓ -- · ↑ --</div>
+          </div>
+        </button>
+        <button class="nav-card" data-view="power">
+          <canvas class="mini-canvas" id="mini-power" width="64" height="40"></canvas>
+          <div class="nav-info">
+            <div class="nav-title" id="nav-power-title">⚡ Tomadinha</div>
+            <div class="nav-sub" id="sub-power">-- W · -- V</div>
+          </div>
+        </button>
+      </aside>
+
+      <div class="detail-pane" id="detail-pane"></div>
+    </section>
+
+    <section id="tab-proc" class="proc-wrap" style="display:none;">
+      <div class="panel">
+        <h3>🐳 Containers Docker</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Container</th>
+              <th>CPU</th>
+              <th>Memória</th>
+              <th>% RAM</th>
+              <th>Rede I/O</th>
+              <th>PIDs</th>
+            </tr>
+          </thead>
+          <tbody id="tbl-containers">
+            <tr><td colspan="6" style="color:var(--muted)">Carregando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="panel">
+        <h3>⚙️ Principais Processos Linux (Top RAM)</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>PID</th>
+              <th>Processo</th>
+              <th>CPU %</th>
+              <th>RAM %</th>
+              <th>RSS</th>
+            </tr>
+          </thead>
+          <tbody id="tbl-processes">
+            <tr><td colspan="5" style="color:var(--muted)">Carregando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const API_BASE = "";
+    const MAX_PTS = 60;
+    const hist = {
+      cpu: Array(MAX_PTS).fill(0),
+      mem: Array(MAX_PTS).fill(0),
+      disk: Array(MAX_PTS).fill(0),
+      net: Array(MAX_PTS).fill(0),
+      power: Array(MAX_PTS).fill(0),
+    };
+
+    let activeTab = "perf";
+    let activeView = "cpu";
+    let latestData = null;
+    let renderedPowerView = false;
+    let cachedTuyaDevices = null;
+    let usbStatusText = "--";
+    let usbFeedbackMsg = "";
+
+    const fmtBytes = (b) => {
+      if (!b || b <= 0) return "0 B";
+      const u = ["B", "KB", "MB", "GB", "TB"];
+      const i = Math.min(u.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+      return (b / Math.pow(1024, i)).toFixed(i >= 2 ? 1 : 0) + " " + u[i];
+    };
+    const fmtRate = (bps) => fmtBytes(bps) + "/s";
+    const fmtUptime = (sec) => {
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return `${d}d ${h}h ${m}m`;
+    };
+
+    function pushHist(arr, val) {
+      arr.push(Number(val) || 0);
+      if (arr.length > MAX_PTS) arr.shift();
+    }
+
+    function drawChart(canvas, data, color, maxVal = 100, fillAlpha = 0.18) {
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // Grade sutil
+      ctx.strokeStyle = "rgba(255,255,255,0.06)";
+      ctx.lineWidth = 1;
+      for (let i = 1; i < 4; i++) {
+        const y = (h / 4) * i;
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      }
+
+      const step = w / (data.length - 1 || 1);
+      ctx.beginPath();
+      data.forEach((v, idx) => {
+        const x = idx * step;
+        const clamped = Math.max(0, Math.min(maxVal, v));
+        const y = h - (clamped / (maxVal || 1)) * (h - 4) - 2;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fillStyle = color + Math.round(fillAlpha * 255).toString(16).padStart(2, "0");
+      ctx.fill();
+    }
+
+    function updatePowerDynamicFields(tuya, sd) {
+      const maxW = Math.max(20, ...hist.power);
+      const statusHtml = !tuya.configured
+        ? `<span class="pill-off">Não configurada (/etc/tvbox-monitor/tuya.json)</span>`
+        : tuya.online
+          ? (tuya.isOn ? `<span class="pill-on">● Ligada</span>` : `<span class="pill-off">● Desligada</span>`)
+          : `<span class="pill-off">Offline (${tuya.error || "erro"})</span>`;
+
+      const elTitle = document.getElementById("pw-title");
+      if (elTitle) elTitle.textContent = `⚡ ${tuya.deviceName || "Tomadinha"} (Tuya / Smart Life)`;
+      const elStatus = document.getElementById("pw-status");
+      if (elStatus) elStatus.innerHTML = statusHtml;
+      const elW = document.getElementById("pw-w");
+      if (elW) elW.textContent = `${tuya.powerW ?? "--"} W`;
+      const elV = document.getElementById("pw-v");
+      if (elV) elV.textContent = `${tuya.voltageV ?? "--"} V`;
+      const elMa = document.getElementById("pw-ma");
+      if (elMa) elMa.textContent = `${tuya.currentMa ?? "--"} mA`;
+      const elEst = document.getElementById("pw-est");
+      if (elEst) elEst.textContent = `R$ ${tuya.monthlyEstBrl ?? "--"}`;
+      const elEstSub = document.getElementById("pw-est-sub");
+      if (elEstSub) elEstSub.textContent = `${tuya.monthlyEstKwh ?? "--"} kWh/mês · Tarifa R$ ${tuya.kwhPrice ?? "0.92"}`;
+      const elCd = document.getElementById("pw-countdown");
+      if (elCd) elCd.textContent = `Timer interno da tomada: ${tuya.countdownSec || 0}s`;
+      const elMaxW = document.getElementById("pw-max-w");
+      if (elMaxW) elMaxW.textContent = `Máx: ${maxW.toFixed(1)} W`;
+      const elCancelWrap = document.getElementById("pw-cancel-wrap");
+      if (elCancelWrap) {
+        elCancelWrap.innerHTML = sd.scheduled
+          ? `<button class="btn" onclick="cancelShutdown()">Cancelar Agendamento</button>`
+          : "";
+      }
+      drawChart(document.getElementById("main-chart"), hist.power, "#facc15", maxW);
+    }
+
+    function renderDetail() {
+      const pane = document.getElementById("detail-pane");
+      if (activeView !== "power") renderedPowerView = false;
+
+      if (!latestData) {
+        pane.innerHTML = "<p style='color:var(--muted)'>Conectando ao servidor...</p>";
+        return;
+      }
+      const sys = latestData.system;
+      const tuya = latestData.tuya || {};
+      const sd = latestData.shutdown || {};
+
+      if (activeView === "cpu") {
+        pane.innerHTML = `
+          <div class="detail-header">
+            <h1>CPU</h1>
+            <span>Allwinner H313 Quad-Core (${sys.arch})</span>
+          </div>
+          <div class="chart-box">
+            <canvas id="main-chart" width="800" height="220"></canvas>
+            <div class="chart-legend"><span>60 segundos</span><span>100%</span></div>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-card"><div class="stat-label">Utilização</div><div class="stat-val">${sys.cpu.percent}%</div></div>
+            <div class="stat-card"><div class="stat-label">Temperatura SoC</div><div class="stat-val">${sys.cpu.tempC}°C</div></div>
+            <div class="stat-card"><div class="stat-label">Frequência</div><div class="stat-val">${sys.cpu.freqMhz} MHz</div></div>
+            <div class="stat-card"><div class="stat-label">Load Average</div><div class="stat-val" style="font-size:16px">${sys.cpu.loadAvg.join(" · ")}</div></div>
+          </div>
+          <div class="panel">
+            <h3>Núcleos</h3>
+            <div class="stats-grid" style="margin-bottom:0">
+              ${sys.cpu.cores.map((c, i) => `<div class="stat-card"><div class="stat-label">Core ${i}</div><div class="stat-val">${c}%</div></div>`).join("")}
+            </div>
+          </div>`;
+        drawChart(document.getElementById("main-chart"), hist.cpu, "#38bdf8", 100);
+      } else if (activeView === "mem") {
+        const m = sys.memory;
+        pane.innerHTML = `
+          <div class="detail-header">
+            <h1>Memória</h1>
+            <span>${fmtBytes(m.ramTotal)} DDR3 + ZRAM + Swapfile</span>
+          </div>
+          <div class="chart-box">
+            <canvas id="main-chart" width="800" height="220"></canvas>
+            <div class="chart-legend"><span>60 segundos</span><span>${fmtBytes(m.ramTotal)}</span></div>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-card"><div class="stat-label">RAM em Uso</div><div class="stat-val">${fmtBytes(m.ramUsed)}</div><div class="stat-extra">${m.ramPercent}% de ${fmtBytes(m.ramTotal)}</div></div>
+            <div class="stat-card"><div class="stat-label">Cache / Buffers</div><div class="stat-val">${fmtBytes(m.ramCached)}</div></div>
+            <div class="stat-card"><div class="stat-label">ZRAM (Comprimida)</div><div class="stat-val">${fmtBytes(m.zramUsed)}</div><div class="stat-extra">de ${fmtBytes(m.zramTotal)}</div></div>
+            <div class="stat-card"><div class="stat-label">Swapfile em Disco</div><div class="stat-val">${fmtBytes(m.swapUsed)}</div><div class="stat-extra">de ${fmtBytes(m.swapTotal)}</div></div>
+          </div>`;
+        drawChart(document.getElementById("main-chart"), hist.mem, "#a855f7", 100);
+      } else if (activeView === "disk") {
+        pane.innerHTML = `
+          <div class="detail-header">
+            <h1>Discos</h1>
+            <span>Armazenamento Montado &amp; HD Externo USB</span>
+          </div>
+          <div class="stats-grid">
+            ${sys.disks.map(d => `
+              <div class="stat-card">
+                <div class="stat-label">${d.label} (${d.fstype})</div>
+                <div class="stat-val">${d.percent}% usado</div>
+                <div class="stat-extra">${fmtBytes(d.used)} / ${fmtBytes(d.total)} · Livre: ${fmtBytes(d.avail)}</div>
+                <div class="stat-extra">${d.device} → ${d.mount}</div>
+              </div>`).join("")}
+          </div>
+          <div class="panel">
+            <h3>🔌 HD Externo USB (Controle Seguro)</h3>
+            <p style="font-size:12px;color:var(--muted);margin-bottom:10px">
+              Status atual do HD Seagate removível: <strong>${usbStatusText}</strong>
+            </p>
+            <div class="row">
+              <button class="btn btn-warn" onclick="usbAction('eject')">⏏️ Ejetar HD Externo com Segurança (Stop USB)</button>
+              <button class="btn btn-primary" onclick="usbAction('mount')">🔌 Montar HD Externo</button>
+              <button class="btn" onclick="refreshUsbStatus()">↻ Verificar HD</button>
+            </div>
+            ${usbFeedbackMsg ? `<p style="font-size:12px;color:var(--accent);margin-top:8px">${usbFeedbackMsg}</p>` : ""}
+          </div>`;
+      } else if (activeView === "net") {
+        const n = sys.network;
+        const maxNet = Math.max(1024 * 100, ...hist.net);
+        pane.innerHTML = `
+          <div class="detail-header">
+            <h1>Rede (${n.iface})</h1>
+            <span>Tráfego em Tempo Real</span>
+          </div>
+          <div class="chart-box">
+            <canvas id="main-chart" width="800" height="220"></canvas>
+            <div class="chart-legend"><span>60 segundos</span><span>Pico: ${fmtRate(maxNet)}</span></div>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-card"><div class="stat-label">Download (RX)</div><div class="stat-val">${fmtRate(n.rxBps)}</div><div class="stat-extra">Total: ${fmtBytes(n.rxTotal)}</div></div>
+            <div class="stat-card"><div class="stat-label">Upload (TX)</div><div class="stat-val">${fmtRate(n.txBps)}</div><div class="stat-extra">Total: ${fmtBytes(n.txTotal)}</div></div>
+          </div>`;
+        drawChart(document.getElementById("main-chart"), hist.net, "#f59e0b", maxNet);
+      } else if (activeView === "power") {
+        if (renderedPowerView) {
+          updatePowerDynamicFields(tuya, sd);
+          return;
+        }
+        renderedPowerView = true;
+        const deviceOptions = (cachedTuyaDevices && cachedTuyaDevices.length)
+          ? cachedTuyaDevices.map(d =>
+              `<option value="${d.id}" data-name="${d.name}" ${d.id === tuya.deviceId ? "selected" : ""}>${d.name} (${d.online ? "Online" : "Offline"}${d.hasWattmeter ? ` · ${d.powerW} W` : " · sem wattímetro"})</option>`
+            ).join("")
+          : `<option value="${tuya.deviceId || ""}" data-name="${tuya.deviceName || "Tomadinha"}" selected>${tuya.deviceName || "Tomadinha"} (${tuya.deviceId || "atual"})</option>`;
+
+        pane.innerHTML = `
+          <div class="detail-header">
+            <h1 id="pw-title">⚡ ${tuya.deviceName || "Tomadinha"} (Tuya / Smart Life)</h1>
+            <span id="pw-status"></span>
+          </div>
+
+          <div class="panel" style="border-color:rgba(56,189,248,0.35);background:rgba(56,189,248,0.06);">
+            <p style="font-size:12px;color:var(--text);line-height:1.5;">
+              ☁️ <strong>Integração Tuya / Smart Life:</strong> A medição de energia (Watts, Volts, mA) e o timer interno (<code>countdown_1</code>) rodam direto no hardware da tomada selecionada via nuvem Tuya. Você pode trocar qual tomada da casa monitorar abaixo e ativar proteções automáticas.
+            </p>
+          </div>
+
+          <div class="chart-box">
+            <canvas id="main-chart" width="800" height="200"></canvas>
+            <div class="chart-legend"><span>Potência (Watts)</span><span id="pw-max-w">Máx: 20.0 W</span></div>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-card"><div class="stat-label">Potência Atual</div><div class="stat-val" id="pw-w">-- W</div></div>
+            <div class="stat-card"><div class="stat-label">Tensão</div><div class="stat-val" id="pw-v">-- V</div></div>
+            <div class="stat-card"><div class="stat-label">Corrente</div><div class="stat-val" id="pw-ma">-- mA</div></div>
+            <div class="stat-card"><div class="stat-label">Gasto Mensal Est. (24h)</div><div class="stat-val" id="pw-est">R$ --</div><div class="stat-extra" id="pw-est-sub">--</div></div>
+          </div>
+
+          <div class="panel">
+            <h3>🔌 Controle Manual da Tomada</h3>
+            <div class="row">
+              <button class="btn btn-primary" onclick="setPlugPower(true)">Ligar Tomada</button>
+              <button class="btn btn-warn" onclick="confirmPlugOff()">Desligar Tomada</button>
+              <button class="btn" onclick="poll(true)">↻ Atualizar Leitura</button>
+              <span id="pw-countdown" style="font-size:12px;color:var(--muted)">Timer interno da tomada: 0s</span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>⏱️ Agendar Desligamento Seguro</h3>
+            <p style="font-size:12px;color:var(--muted);margin-bottom:10px">
+              No modo <strong>TV Box Seguro</strong>, o Linux executa <code>poweroff</code> ao fim do tempo e arma a tomada Tuya para cortar a energia após o sistema já estar desligado.
+            </p>
+            <div class="row">
+              <input type="number" id="sd-minutes" value="30" min="1" max="1440" style="width:90px" />
+              <span style="font-size:13px">minutos</span>
+              <select id="sd-mode">
+                <option value="tvbox">Desligar TV Box + Cortar Tomada</option>
+                <option value="plug_only">Timer só na Tomada (Outro Aparelho)</option>
+              </select>
+              <button class="btn btn-danger" onclick="scheduleShutdown()">Agendar</button>
+              <span id="pw-cancel-wrap"></span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>⚙️ Configurar Tomada Tuya &amp; Regras de Segurança</h3>
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div class="row">
+                <label style="font-size:13px;min-width:140px;">Tomada Tuya:</label>
+                <select id="cfg-device" style="min-width:260px;">${deviceOptions}</select>
+                <button class="btn" onclick="loadTuyaDevices()">🔍 Carregar Tomadas da Conta Tuya</button>
+              </div>
+              <div class="row">
+                <label style="font-size:13px;min-width:140px;">Tarifa (R$/kWh):</label>
+                <input type="number" id="cfg-kwh-price" step="0.01" min="0" value="${tuya.kwhPrice ?? 0.92}" style="width:110px" />
+              </div>
+              <div class="row">
+                <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+                  <input type="checkbox" id="cfg-watt-lock" ${tuya.enableWattLock !== false ? "checked" : ""} />
+                  🔒 Ativar Trava de Segurança por Consumo (&lt; X Watts)
+                </label>
+                <span style="font-size:12px;color:var(--muted)">Limite seguro:</span>
+                <input type="number" id="cfg-safe-watts" step="0.1" min="0" value="${tuya.safeMaxWatts ?? 2.0}" style="width:90px" />
+                <span style="font-size:12px;color:var(--muted)">W</span>
+              </div>
+              <p style="font-size:11px;color:var(--muted);margin-top:-6px;">
+                Bloqueia o desligamento manual da tomada se o consumo estiver acima do limite seguro (indicando que a TV Box ainda está ligada).
+              </p>
+              <div class="row">
+                <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+                  <input type="checkbox" id="cfg-auto-cut" ${tuya.autoCutOnPoweroff !== false ? "checked" : ""} />
+                  📡 Cortar tomada automaticamente ao desligar pelo Controle Remoto / Poweroff
+                </label>
+                <span style="font-size:12px;color:var(--muted)">Delay após Poweroff:</span>
+                <input type="number" id="cfg-delay-sec" min="30" max="600" value="${tuya.delayAfterShutdownSec ?? 90}" style="width:90px" />
+                <span style="font-size:12px;color:var(--muted)">s</span>
+              </div>
+              <div class="row">
+                <button class="btn btn-primary" onclick="saveTuyaConfig()">💾 Salvar Configurações no Servidor</button>
+                <span id="cfg-msg" style="font-size:12px;color:var(--accent)"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" style="border-style:dashed;">
+            <h3>💡 Dica: Desligamento por Queda de Watts no App Smart Life</h3>
+            <p style="font-size:12px;color:var(--muted);line-height:1.5;">
+              Além do timer automático ao apertar Power no controle, você também pode criar uma automação dentro do aplicativo <strong>Smart Life</strong> na aba <em>Cena</em>:
+              <strong>Se</strong> Potência da tomada &lt; <code>1.5 W</code> (TV Box entrou em Standby) → <strong>Então</strong> aguardar <code>30s</code> e <strong>Desligar tomada</strong>. Assim, mesmo desligando por SSH ou pelo CasaOS, a própria nuvem Tuya corta a energia após os Watts caírem.
+            </p>
+          </div>`;
+        updatePowerDynamicFields(tuya, sd);
+      }
+    }
+
+    async function loadTuyaDevices() {
+      const msg = document.getElementById("cfg-msg");
+      if (msg) msg.textContent = "Consultando dispositivos na Tuya Cloud...";
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/tuya/devices`);
+        const json = await res.json();
+        if (!json.ok) {
+          if (msg) msg.textContent = "Erro: " + (json.error || "falha ao listar");
+          return;
+        }
+        cachedTuyaDevices = json.devices || [];
+        const sel = document.getElementById("cfg-device");
+        if (sel && cachedTuyaDevices.length) {
+          sel.innerHTML = cachedTuyaDevices.map(d =>
+            `<option value="${d.id}" data-name="${d.name}" ${d.id === json.currentDeviceId ? "selected" : ""}>${d.name} (${d.online ? "Online" : "Offline"}${d.hasWattmeter ? ` · ${d.powerW} W` : " · sem wattímetro"})</option>`
+          ).join("");
+        }
+        if (msg) msg.textContent = `✅ ${cachedTuyaDevices.length} dispositivo(s) carregado(s) da conta Tuya.`;
+      } catch (e) {
+        if (msg) msg.textContent = "Erro de rede ao consultar Tuya.";
+      }
+    }
+
+    async function saveTuyaConfig() {
+      const msg = document.getElementById("cfg-msg");
+      const sel = document.getElementById("cfg-device");
+      const opt = sel && sel.selectedOptions ? sel.selectedOptions[0] : null;
+      const payload = {
+        deviceId: sel ? sel.value : "",
+        deviceName: opt ? (opt.dataset.name || opt.textContent.split(" (")[0]) : "Tomadinha",
+        kwhPrice: Number(document.getElementById("cfg-kwh-price")?.value || 0.92),
+        enableWattLock: Boolean(document.getElementById("cfg-watt-lock")?.checked),
+        safeMaxWatts: Number(document.getElementById("cfg-safe-watts")?.value || 2.0),
+        autoCutOnPoweroff: Boolean(document.getElementById("cfg-auto-cut")?.checked),
+        delayAfterShutdownSec: Number(document.getElementById("cfg-delay-sec")?.value || 90),
+      };
+      if (msg) msg.textContent = "Salvando configurações...";
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/tuya/config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!json.ok) {
+          if (msg) msg.textContent = "Erro ao salvar: " + json.error;
+          return;
+        }
+        renderedPowerView = false;
+        await poll(true);
+        const msgAfter = document.getElementById("cfg-msg");
+        if (msgAfter) msgAfter.textContent = "✅ Configurações salvas e aplicadas no servidor!";
+      } catch (e) {
+        if (msg) msg.textContent = "Falha de comunicação ao salvar.";
+      }
+    }
+
+    async function refreshUsbStatus() {
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/usb`);
+        const json = await res.json();
+        if (json.ok && json.usb) {
+          usbStatusText = json.usb.status;
+          if (activeView === "disk") renderDetail();
+        }
+      } catch (e) {}
+    }
+
+    async function usbAction(action) {
+      usbFeedbackMsg = "Executando ação USB...";
+      if (activeView === "disk") renderDetail();
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/usb/action`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        const json = await res.json();
+        usbFeedbackMsg = json.ok ? (json.output || "Concluído.") : ("Erro: " + json.error);
+        if (json.usb) usbStatusText = json.usb.status;
+      } catch (e) {
+        usbFeedbackMsg = "Erro ao comunicar com API USB.";
+      }
+      await poll();
+    }
+
+    async function setPlugPower(on, force = false) {
+      const res = await fetch(`${API_BASE}/api/monitor/tuya/power`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ on, force })
+      });
+      const json = await res.json();
+      if (!json.ok && json.blockedByWattLock) {
+        if (confirm(`🔒 ${json.error}\n\nDeseja realmente FORÇAR o desligamento da tomada mesmo acima do limite seguro?`)) {
+          return setPlugPower(false, true);
+        }
+        return;
+      }
+      if (!json.ok) {
+        alert("Erro: " + (json.error || "falha ao controlar tomada"));
+      }
+      await poll(true);
+    }
+
+    function confirmPlugOff() {
+      if (confirm("⚠️ Deseja desligar a tomada agora? (Se a trava por Watts estiver ativa e a TV Box estiver consumindo acima do limite, o servidor bloqueará o corte acidental.)")) {
+        setPlugPower(false, false);
+      }
+    }
+
+    async function scheduleShutdown() {
+      const minutes = Number(document.getElementById("sd-minutes").value || 30);
+      const mode = document.getElementById("sd-mode").value;
+      const delaySec = Number(document.getElementById("cfg-delay-sec")?.value || latestData?.tuya?.delayAfterShutdownSec || 90);
+      const res = await fetch(`${API_BASE}/api/monitor/shutdown/schedule`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ minutes, mode, cutPower: true, delayAfterShutdownSec: delaySec })
+      });
+      const json = await res.json();
+      if (!json.ok) alert("Erro: " + json.error);
+      else await poll(true);
+    }
+
+    async function cancelShutdown() {
+      await fetch(`${API_BASE}/api/monitor/shutdown/cancel`, { method: "POST", body: "{}" });
+      await poll();
+    }
+
+    async function poll(forceTuya = false) {
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/metrics${forceTuya ? "?refresh=1" : ""}`);
+        const data = await res.json();
+        if (!data.ok) return;
+        latestData = data;
+        const sys = data.system;
+        const tuya = data.tuya || {};
+
+        document.getElementById("hdr-host").textContent = `${sys.hostname} · ${sys.arch}`;
+        document.getElementById("hdr-uptime").textContent = `Uptime: ${fmtUptime(sys.cpu.uptimeSec)}`;
+
+        pushHist(hist.cpu, sys.cpu.percent);
+        pushHist(hist.mem, sys.memory.ramPercent);
+        pushHist(hist.disk, sys.disks[0]?.percent || 0);
+        pushHist(hist.net, sys.network.rxBps + sys.network.txBps);
+        pushHist(hist.power, tuya.powerW || 0);
+
+        document.getElementById("sub-cpu").textContent = `${sys.cpu.percent}% · ${sys.cpu.tempC}°C`;
+        document.getElementById("sub-mem").textContent = `${fmtBytes(sys.memory.ramUsed)} / ${fmtBytes(sys.memory.ramTotal)}`;
+        document.getElementById("sub-disk").textContent = `${sys.disks[0]?.percent ?? 0}% (${sys.disks.length} unid.)`;
+        document.getElementById("sub-net").textContent = `↓ ${fmtRate(sys.network.rxBps)}`;
+        document.getElementById("nav-power-title").textContent = `⚡ ${tuya.deviceName || "Tomadinha"}`;
+        document.getElementById("sub-power").textContent = tuya.configured
+          ? `${tuya.powerW ?? 0} W · ${tuya.voltageV ?? 0} V`
+          : "Não configurada";
+
+        drawChart(document.getElementById("mini-cpu"), hist.cpu, "#38bdf8", 100);
+        drawChart(document.getElementById("mini-mem"), hist.mem, "#a855f7", 100);
+        drawChart(document.getElementById("mini-disk"), hist.disk, "#22c55e", 100);
+        drawChart(document.getElementById("mini-net"), hist.net, "#f59e0b", Math.max(1024 * 100, ...hist.net));
+        drawChart(document.getElementById("mini-power"), hist.power, "#facc15", Math.max(20, ...hist.power));
+
+        const banner = document.getElementById("shutdown-banner");
+        if (data.shutdown?.scheduled) {
+          const rem = data.shutdown.remainingSec;
+          const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+          const ss = String(rem % 60).padStart(2, "0");
+          document.getElementById("shutdown-banner-text").textContent = `⏳ Desligamento seguro da TV Box em ${mm}:${ss} (Tomadinha cortará energia +90s após)`;
+          banner.classList.add("visible");
+        } else {
+          banner.classList.remove("visible");
+        }
+
+        if (activeTab === "perf") renderDetail();
+      } catch (e) {}
+    }
+
+    async function pollProcesses() {
+      if (activeTab !== "proc") return;
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/processes`);
+        const data = await res.json();
+        if (!data.ok) return;
+        document.getElementById("tbl-containers").innerHTML = data.containers.length
+          ? data.containers.map(c => `<tr><td>${c.name}</td><td>${c.cpu}</td><td>${c.memUsage}</td><td>${c.memPerc}</td><td>${c.netIO}</td><td>${c.pids}</td></tr>`).join("")
+          : `<tr><td colspan="6" style="color:var(--muted)">Nenhum container ativo ou Docker indisponível</td></tr>`;
+
+        document.getElementById("tbl-processes").innerHTML = data.processes.map(p =>
+          `<tr><td>${p.pid}</td><td>${p.name}</td><td>${p.cpuPerc}%</td><td>${p.memPerc}%</td><td>${fmtBytes(p.rssBytes)}</td></tr>`
+        ).join("");
+      } catch (e) {}
+    }
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeTab = btn.dataset.tab;
+        document.getElementById("tab-perf").style.display = activeTab === "perf" ? "flex" : "none";
+        document.getElementById("tab-proc").style.display = activeTab === "proc" ? "block" : "none";
+        if (activeTab === "proc") pollProcesses();
+        else renderDetail();
+      });
+    });
+
+    document.querySelectorAll(".nav-card").forEach(card => {
+      card.addEventListener("click", () => {
+        document.querySelectorAll(".nav-card").forEach(c => c.classList.remove("active"));
+        card.classList.add("active");
+        activeView = card.dataset.view;
+        if (activeView === "disk") refreshUsbStatus();
+        renderDetail();
+      });
+    });
+
+    poll();
+    setInterval(poll, 1500);
+    setInterval(pollProcesses, 4000);
+  </script>
+</body>
+</html>

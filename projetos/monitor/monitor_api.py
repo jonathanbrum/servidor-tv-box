@@ -1,0 +1,876 @@
+#!/usr/bin/env python3
+"""
+TV Box Monitor API — Gerenciador de Tarefas Ultraleve + Tomadinha Tuya
+Porta padrão: 1888 (ou via MONITOR_PORT)
+Dependências: Apenas biblioteca padrão do Python 3 (zero pip install).
+Hardware alvo: Allwinner H313 ARM64, 1 GB DDR3 RAM.
+"""
+
+import hashlib
+import hmac
+import json
+import os
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PORT = int(os.environ.get("MONITOR_PORT", "1888"))
+
+CONFIG_CANDIDATES = [
+    os.environ.get("TUYA_CONFIG_PATH", ""),
+    "/etc/tvbox-monitor/tuya.json",
+    os.path.join(BASE_DIR, "tuya-config.json"),
+]
+
+
+def get_active_tuya_config_path():
+    """Retorna o caminho ativo para leitura/escrita da config Tuya."""
+    for path in CONFIG_CANDIDATES:
+        if path and os.path.isfile(path):
+            return path
+    if os.path.isdir("/etc/tvbox-monitor"):
+        return "/etc/tvbox-monitor/tuya.json"
+    return os.path.join(BASE_DIR, "tuya-config.json")
+
+
+def load_tuya_config():
+    """Carrega configuração da Tuya sem credenciais hardcoded no código."""
+    for path in CONFIG_CANDIDATES:
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception as exc:
+                print(f"[Tuya] Falha ao ler {path}: {exc}")
+    return {"enabled": False}
+
+
+def save_tuya_config(new_fields):
+    """Atualiza apenas campos permitidos da configuração Tuya preservando segredos."""
+    path = get_active_tuya_config_path()
+    current = load_tuya_config()
+    if "enabled" not in current:
+        current["enabled"] = True
+
+    allowed_casts = {
+        "homeId": str,
+        "deviceId": str,
+        "deviceName": str,
+        "kwhPrice": lambda v: max(0.0, float(v)),
+        "enableWattLock": bool,
+        "safeMaxWatts": lambda v: max(0.0, float(v)),
+        "autoCutOnPoweroff": bool,
+        "delayAfterShutdownSec": lambda v: max(30, min(600, int(v))),
+    }
+    for key, caster in allowed_casts.items():
+        if key in new_fields and new_fields[key] is not None:
+            current[key] = caster(new_fields[key])
+
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(current, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+    return current
+
+
+class TuyaRestClient:
+    """Cliente leve da Tuya Cloud API v1.0 usando apenas stdlib Python."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._token = None
+        self._token_expires = 0.0
+        self._cached_status = None
+        self._cached_at = 0.0
+
+    def _sign_headers(self, cfg, method, path, body_str="", token=""):
+        access_id = str(cfg.get("accessId", "")).strip()
+        access_secret = str(cfg.get("accessSecret", "")).strip()
+        t = str(int(time.time() * 1000))
+        content_hash = hashlib.sha256(body_str.encode("utf-8")).hexdigest()
+        string_to_sign = "\n".join([method.upper(), content_hash, "", path])
+        sign_str = access_id + token + t + string_to_sign
+        sign = hmac.new(
+            access_secret.encode("utf-8"),
+            sign_str.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest().upper()
+
+        headers = {
+            "client_id": access_id,
+            "sign": sign,
+            "t": t,
+            "sign_method": "HMAC-SHA256",
+            "Content-Type": "application/json",
+        }
+        if token:
+            headers["access_token"] = token
+        return headers
+
+    def _raw_request(self, cfg, method, path, body=None, token=""):
+        base_url = str(cfg.get("baseUrl", "https://openapi.tuyaus.com")).rstrip("/")
+        body_str = json.dumps(body) if body is not None else ""
+        headers = self._sign_headers(cfg, method, path, body_str, token)
+        req = urllib.request.Request(
+            base_url + path,
+            data=body_str.encode("utf-8") if body is not None else None,
+            headers=headers,
+            method=method.upper(),
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _get_token(self, cfg):
+        now = time.time()
+        if self._token and now < self._token_expires - 60:
+            return self._token
+        res = self._raw_request(cfg, "GET", "/v1.0/token?grant_type=1")
+        if not res.get("success"):
+            raise RuntimeError(res.get("msg") or "Erro ao obter token Tuya")
+        result = res["result"]
+        self._token = result["access_token"]
+        self._token_expires = now + int(result.get("expire_time", 3600))
+        return self._token
+
+    def request(self, method, path, body=None):
+        cfg = load_tuya_config()
+        if not cfg.get("enabled") or not cfg.get("accessId") or not cfg.get("accessSecret"):
+            return {"success": False, "msg": "Tuya não configurada"}
+        with self._lock:
+            token = self._get_token(cfg)
+            res = self._raw_request(cfg, method, path, body=body, token=token)
+            if not res.get("success") and res.get("code") == 1010:
+                self._token = None
+                token = self._get_token(cfg)
+                res = self._raw_request(cfg, method, path, body=body, token=token)
+            return res
+
+    def _config_meta(self, cfg):
+        return {
+            "homeId": str(cfg.get("homeId", "305545691") or "305545691"),
+            "kwhPrice": float(cfg.get("kwhPrice", 0.92)),
+            "enableWattLock": bool(cfg.get("enableWattLock", True)),
+            "safeMaxWatts": float(cfg.get("safeMaxWatts", 2.0)),
+            "autoCutOnPoweroff": bool(cfg.get("autoCutOnPoweroff", True)),
+            "delayAfterShutdownSec": int(cfg.get("delayAfterShutdownSec", 90)),
+        }
+
+    def get_plug_status(self, force=False):
+        cfg = load_tuya_config()
+        meta = self._config_meta(cfg)
+        device_id = str(cfg.get("deviceId", "")).strip()
+        if not cfg.get("enabled") or not device_id or not cfg.get("accessId"):
+            return {
+                "configured": False,
+                "deviceName": cfg.get("deviceName", "Tomadinha"),
+                **meta,
+            }
+
+        now = time.time()
+        if not force and self._cached_status and (now - self._cached_at) < 5.0:
+            return {**self._cached_status, **meta}
+
+        try:
+            res = self.request("GET", f"/v1.0/devices/{device_id}/status")
+            if not res.get("success"):
+                raise RuntimeError(res.get("msg") or "Falha ao consultar Tuya")
+            dps = {item["code"]: item["value"] for item in res.get("result", [])}
+            power_w = round(float(dps.get("cur_power", 0)) / 10.0, 1)
+            voltage_v = round(float(dps.get("cur_voltage", 0)) / 10.0, 1)
+            current_ma = int(dps.get("cur_current", 0))
+            kwh_total = round(float(dps.get("add_ele", 0)) / 100.0, 2)
+            kwh_price = meta["kwhPrice"]
+            monthly_est_kwh = round((power_w * 24 * 30) / 1000.0, 2)
+            monthly_est_brl = round(monthly_est_kwh * kwh_price, 2)
+
+            data = {
+                "configured": True,
+                "online": True,
+                "deviceId": device_id,
+                "deviceName": cfg.get("deviceName", "Tomadinha"),
+                "isOn": bool(dps.get("switch_1", dps.get("switch", False))),
+                "hasWattmeter": "cur_power" in dps,
+                "powerW": power_w,
+                "voltageV": voltage_v,
+                "currentMa": current_ma,
+                "kwhTotal": kwh_total,
+                "countdownSec": int(dps.get("countdown_1", 0)),
+                "relayStatus": dps.get("relay_status", "last"),
+                "fault": int(dps.get("fault", 0)),
+                "monthlyEstKwh": monthly_est_kwh,
+                "monthlyEstBrl": monthly_est_brl,
+                "updatedAt": int(now),
+                **meta,
+            }
+            self._cached_status = data
+            self._cached_at = now
+            return data
+        except Exception as exc:
+            return {
+                "configured": True,
+                "online": False,
+                "deviceId": device_id,
+                "deviceName": cfg.get("deviceName", "Tomadinha"),
+                "error": str(exc),
+                **meta,
+            }
+
+    def list_home_devices(self):
+        cfg = load_tuya_config()
+        home_id = str(cfg.get("homeId", "305545691") or "305545691").strip()
+        res = self.request("GET", f"/v1.0/homes/{home_id}/devices")
+        if not res.get("success"):
+            raise RuntimeError(res.get("msg") or "Falha ao listar dispositivos Tuya")
+        devices = []
+        for d in res.get("result", []) or []:
+            status_list = d.get("status") or []
+            dps = {item["code"]: item["value"] for item in status_list if isinstance(item, dict) and "code" in item}
+            switch_val = False
+            for code in ("switch_1", "switch"):
+                if code in dps:
+                    switch_val = bool(dps[code])
+                    break
+            has_watt = "cur_power" in dps
+            devices.append(
+                {
+                    "id": d.get("id", ""),
+                    "name": d.get("name", ""),
+                    "category": d.get("category", ""),
+                    "online": bool(d.get("online", False)),
+                    "isOn": switch_val,
+                    "hasWattmeter": has_watt,
+                    "powerW": round(float(dps.get("cur_power", 0)) / 10.0, 1) if has_watt else None,
+                    "voltageV": round(float(dps.get("cur_voltage", 0)) / 10.0, 1) if "cur_voltage" in dps else None,
+                }
+            )
+        return devices
+
+    def invalidate_cache(self):
+        self._cached_status = None
+        self._cached_at = 0.0
+
+    def send_commands(self, commands):
+        cfg = load_tuya_config()
+        device_id = str(cfg.get("deviceId", "")).strip()
+        if not device_id:
+            raise RuntimeError("deviceId não configurado")
+        res = self.request(
+            "POST",
+            f"/v1.0/devices/{device_id}/commands",
+            body={"commands": commands},
+        )
+        if not res.get("success"):
+            raise RuntimeError(res.get("msg") or "Falha ao enviar comando Tuya")
+        self._cached_at = 0.0
+        return res
+
+
+tuya_client = TuyaRestClient()
+
+
+class SystemCollector:
+    """Coleta métricas reais do Linux via /proc, /sys e comandos leves."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._prev_cpu = None
+        self._prev_net = None
+        self._prev_net_time = 0.0
+        self._proc_cache = None
+        self._proc_cache_at = 0.0
+
+    def _read_first(self, path, default=""):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        except Exception:
+            return default
+
+    def _cpu_metrics(self):
+        lines = self._read_first("/proc/stat").splitlines()
+        cur = {}
+        for line in lines:
+            if not line.startswith("cpu"):
+                continue
+            parts = line.split()
+            name = parts[0]
+            vals = [int(x) for x in parts[1:8]]
+            while len(vals) < 7:
+                vals.append(0)
+            idle = vals[3] + vals[4]
+            total = sum(vals)
+            cur[name] = (idle, total)
+
+        total_pct = 0.0
+        cores_pct = []
+        if self._prev_cpu:
+            for name, (idle, total) in cur.items():
+                p_idle, p_total = self._prev_cpu.get(name, (idle, total))
+                d_total = max(1, total - p_total)
+                d_idle = max(0, idle - p_idle)
+                pct = round(100.0 * (d_total - d_idle) / d_total, 1)
+                if name == "cpu":
+                    total_pct = pct
+                else:
+                    cores_pct.append(pct)
+        self._prev_cpu = cur
+
+        temp_raw = self._read_first("/sys/class/thermal/thermal_zone0/temp", "0")
+        try:
+            temp_c = round(int(temp_raw) / (1000.0 if int(temp_raw) > 200 else 1.0), 1)
+        except Exception:
+            temp_c = 0.0
+
+        freq_raw = self._read_first("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", "0")
+        try:
+            freq_mhz = round(int(freq_raw) / 1000.0, 0)
+        except Exception:
+            freq_mhz = 0
+
+        load_parts = self._read_first("/proc/loadavg", "0 0 0").split()[:3]
+        uptime_raw = self._read_first("/proc/uptime", "0").split()[0]
+
+        return {
+            "percent": total_pct,
+            "cores": cores_pct,
+            "tempC": temp_c,
+            "freqMhz": int(freq_mhz),
+            "loadAvg": [float(x) for x in load_parts] if len(load_parts) == 3 else [0, 0, 0],
+            "uptimeSec": int(float(uptime_raw)),
+        }
+
+    def _memory_metrics(self):
+        info = {}
+        for line in self._read_first("/proc/meminfo").splitlines():
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            num = int(v.strip().split()[0]) * 1024
+            info[k.strip()] = num
+
+        ram_total = info.get("MemTotal", 0)
+        ram_avail = info.get("MemAvailable", info.get("MemFree", 0))
+        ram_used = max(0, ram_total - ram_avail)
+
+        zram_total = 0
+        zram_used = 0
+        swapfile_total = 0
+        swapfile_used = 0
+        try:
+            out = subprocess.check_output(
+                ["swapon", "--show=NAME,TYPE,SIZE,USED", "--bytes", "--noheadings"],
+                text=True,
+                timeout=2,
+            )
+            for line in out.splitlines():
+                cols = line.split()
+                if len(cols) < 4:
+                    continue
+                name, _, size_b, used_b = cols[0], cols[1], int(cols[2]), int(cols[3])
+                if "zram" in name:
+                    zram_total += size_b
+                    zram_used += used_b
+                else:
+                    swapfile_total += size_b
+                    swapfile_used += used_b
+        except Exception:
+            swapfile_total = info.get("SwapTotal", 0)
+            swapfile_used = max(0, swapfile_total - info.get("SwapFree", 0))
+
+        return {
+            "ramTotal": ram_total,
+            "ramUsed": ram_used,
+            "ramCached": info.get("Cached", 0) + info.get("Buffers", 0),
+            "ramPercent": round(100.0 * ram_used / ram_total, 1) if ram_total else 0.0,
+            "zramTotal": zram_total,
+            "zramUsed": zram_used,
+            "swapTotal": swapfile_total,
+            "swapUsed": swapfile_used,
+        }
+
+    def _disk_metrics(self):
+        disks = []
+        seen_devs = set()
+        try:
+            out = subprocess.check_output(
+                ["df", "-B1", "-P", "-T"],
+                text=True,
+                timeout=2,
+            )
+            for line in out.splitlines()[1:]:
+                cols = line.split()
+                if len(cols) < 7:
+                    continue
+                dev, fstype, total, used, avail, pct, mount = (
+                    cols[0],
+                    cols[1],
+                    int(cols[2]),
+                    int(cols[3]),
+                    int(cols[4]),
+                    cols[5],
+                    cols[6],
+                )
+                if fstype in ("tmpfs", "devtmpfs", "overlay", "squashfs", "udev"):
+                    continue
+                if not dev.startswith("/dev/"):
+                    continue
+                if mount == "/boot" or dev in seen_devs:
+                    continue
+                seen_devs.add(dev)
+                label = "Sistema (MicroSD)" if mount == "/" else f"Externo ({mount})"
+                disks.append(
+                    {
+                        "device": dev,
+                        "fstype": fstype,
+                        "mount": mount,
+                        "label": label,
+                        "total": total,
+                        "used": used,
+                        "avail": avail,
+                        "percent": float(pct.rstrip("%") or 0),
+                    }
+                )
+        except Exception:
+            pass
+        return disks
+
+    def _net_metrics(self):
+        now = time.time()
+        rx_total = 0
+        tx_total = 0
+        iface_name = "end0"
+        for line in self._read_first("/proc/net/dev").splitlines()[2:]:
+            if ":" not in line:
+                continue
+            iface, rest = line.split(":", 1)
+            iface = iface.strip()
+            if iface == "lo" or iface.startswith(("veth", "br-", "docker")):
+                continue
+            cols = rest.split()
+            if len(cols) < 9:
+                continue
+            rx_bytes = int(cols[0])
+            tx_bytes = int(cols[8])
+            if iface.startswith(("end", "eth", "enp", "wlan")):
+                iface_name = iface
+                rx_total += rx_bytes
+                tx_total += tx_bytes
+
+        rx_bps = 0.0
+        tx_bps = 0.0
+        if self._prev_net is not None and now > self._prev_net_time:
+            dt = now - self._prev_net_time
+            p_rx, p_tx = self._prev_net
+            rx_bps = max(0.0, (rx_total - p_rx) / dt)
+            tx_bps = max(0.0, (tx_total - p_tx) / dt)
+
+        self._prev_net = (rx_total, tx_total)
+        self._prev_net_time = now
+        return {
+            "iface": iface_name,
+            "rxBps": round(rx_bps, 1),
+            "txBps": round(tx_bps, 1),
+            "rxTotal": rx_total,
+            "txTotal": tx_total,
+        }
+
+    def collect_fast(self):
+        with self._lock:
+            return {
+                "hostname": socket.gethostname(),
+                "arch": os.uname().machine if hasattr(os, "uname") else "aarch64",
+                "timestamp": int(time.time()),
+                "cpu": self._cpu_metrics(),
+                "memory": self._memory_metrics(),
+                "disks": self._disk_metrics(),
+                "network": self._net_metrics(),
+            }
+
+    def collect_processes(self):
+        now = time.time()
+        if self._proc_cache and (now - self._proc_cache_at) < 3.0:
+            return self._proc_cache
+
+        containers = []
+        try:
+            out = subprocess.check_output(
+                ["docker", "stats", "--no-stream", "--format", "{{json .}}"],
+                text=True,
+                timeout=6,
+            )
+            for line in out.splitlines():
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                containers.append(
+                    {
+                        "name": item.get("Name", ""),
+                        "cpu": item.get("CPUPerc", "0%"),
+                        "memUsage": item.get("MemUsage", ""),
+                        "memPerc": item.get("MemPerc", "0%"),
+                        "netIO": item.get("NetIO", ""),
+                        "pids": item.get("PIDs", "0"),
+                    }
+                )
+        except Exception:
+            pass
+
+        processes = []
+        try:
+            out = subprocess.check_output(
+                ["ps", "-eo", "pid,comm,%cpu,%mem,rss", "--sort=-rss"],
+                text=True,
+                timeout=3,
+            )
+            for line in out.splitlines()[1:18]:
+                cols = line.split()
+                if len(cols) < 5:
+                    continue
+                processes.append(
+                    {
+                        "pid": int(cols[0]),
+                        "name": cols[1],
+                        "cpuPerc": float(cols[2]),
+                        "memPerc": float(cols[3]),
+                        "rssBytes": int(cols[4]) * 1024,
+                    }
+                )
+        except Exception:
+            pass
+
+        result = {"containers": containers, "processes": processes, "timestamp": int(now)}
+        self._proc_cache = result
+        self._proc_cache_at = now
+        return result
+
+
+collector = SystemCollector()
+
+
+class ShutdownScheduler:
+    """Agenda desligamento seguro: Linux poweroff + countdown na Tomadinha."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._timer = None
+        self._state = {
+            "scheduled": False,
+            "targetTs": 0,
+            "minutes": 0,
+            "cutPower": True,
+            "delayAfterShutdownSec": 90,
+            "mode": "tvbox",
+            "statusText": "",
+        }
+
+    def status(self):
+        with self._lock:
+            copy = dict(self._state)
+            if copy["scheduled"]:
+                copy["remainingSec"] = max(0, int(copy["targetTs"] - time.time()))
+            else:
+                copy["remainingSec"] = 0
+            return copy
+
+    def schedule(self, minutes, cut_power=True, delay_sec=90, mode="tvbox"):
+        minutes = max(1, min(1440, int(minutes)))
+        delay_sec = max(45, min(300, int(delay_sec)))
+
+        if mode == "plug_only":
+            # Desliga apenas outro equipamento plugado na tomada usando o timer interno da tomada
+            tuya_client.send_commands([{"code": "countdown_1", "value": minutes * 60}])
+            return {
+                "scheduled": False,
+                "mode": "plug_only",
+                "message": f"Timer interno da tomada definido para {minutes} min.",
+            }
+
+        with self._lock:
+            if self._timer:
+                self._timer.cancel()
+            target_ts = time.time() + (minutes * 60)
+            self._state = {
+                "scheduled": True,
+                "targetTs": target_ts,
+                "minutes": minutes,
+                "cutPower": bool(cut_power),
+                "delayAfterShutdownSec": delay_sec,
+                "mode": "tvbox",
+                "statusText": f"Desligamento seguro da TV Box em {minutes} min",
+            }
+            self._timer = threading.Timer(minutes * 60, self._execute_shutdown)
+            self._timer.daemon = True
+            self._timer.start()
+            return self.status()
+
+    def cancel(self):
+        with self._lock:
+            if self._timer:
+                self._timer.cancel()
+                self._timer = None
+            self._state["scheduled"] = False
+            self._state["targetTs"] = 0
+            self._state["statusText"] = "Agendamento cancelado"
+            return self.status()
+
+    def _execute_shutdown(self):
+        with self._lock:
+            cut_power = self._state.get("cutPower", True)
+            delay_sec = self._state.get("delayAfterShutdownSec", 90)
+            self._state["scheduled"] = False
+            self._state["statusText"] = "Executando desligamento seguro..."
+
+        if cut_power:
+            try:
+                tuya_client.send_commands([{"code": "countdown_1", "value": delay_sec}])
+                print(f"[Shutdown] Tomadinha armada para cortar energia em {delay_sec}s")
+            except Exception as exc:
+                print(f"[Shutdown] Aviso: falha ao armar countdown na Tomadinha: {exc}")
+
+        try:
+            subprocess.run(["sync"], timeout=5, check=False)
+            subprocess.Popen(["poweroff"])
+        except Exception as exc:
+            print(f"[Shutdown] Falha ao executar poweroff: {exc}")
+
+
+scheduler = ShutdownScheduler()
+
+
+def get_usb_disk_status():
+    """Consulta estado do HD externo USB via hd-externo.sh e /dev/sda."""
+    script = "/usr/local/bin/hd-externo.sh"
+    has_script = os.path.isfile(script)
+    status = "DISCONNECTED"
+    if has_script:
+        try:
+            status = subprocess.check_output([script, "status"], text=True, timeout=3).strip() or "UNKNOWN"
+        except Exception:
+            status = "UNKNOWN"
+    elif os.path.exists("/dev/sda"):
+        status = "CONNECTED"
+    return {
+        "hasScript": has_script,
+        "status": status,
+        "devPresent": os.path.exists("/dev/sda"),
+    }
+
+
+class MonitorHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _send_json(self, code, payload):
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8")
+        return json.loads(raw) if raw.strip() else {}
+
+    def do_OPTIONS(self):
+        self._send_json(204, {})
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path in ("/", "/index.html", "/monitor"):
+            html_path = os.path.join(BASE_DIR, "index.html")
+            if not os.path.isfile(html_path):
+                self._send_json(404, {"ok": False, "error": "index.html não encontrado"})
+                return
+            with open(html_path, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        if path == "/api/monitor/metrics":
+            qs = parse_qs(parsed.query)
+            force_tuya = qs.get("refresh", ["0"])[0] == "1"
+            payload = {
+                "ok": True,
+                "system": collector.collect_fast(),
+                "tuya": tuya_client.get_plug_status(force=force_tuya),
+                "shutdown": scheduler.status(),
+            }
+            self._send_json(200, payload)
+            return
+
+        if path == "/api/monitor/processes":
+            self._send_json(200, {"ok": True, **collector.collect_processes()})
+            return
+
+        if path == "/api/monitor/tuya":
+            qs = parse_qs(parsed.query)
+            force = qs.get("refresh", ["1"])[0] == "1"
+            self._send_json(200, {"ok": True, "tuya": tuya_client.get_plug_status(force=force)})
+            return
+
+        if path == "/api/monitor/tuya/devices":
+            try:
+                cfg = load_tuya_config()
+                devices = tuya_client.list_home_devices()
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "devices": devices,
+                        "currentDeviceId": cfg.get("deviceId", ""),
+                    },
+                )
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/monitor/usb":
+            self._send_json(200, {"ok": True, "usb": get_usb_disk_status()})
+            return
+
+        self._send_json(404, {"ok": False, "error": "Rota não encontrada"})
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        try:
+            body = self._read_body()
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "JSON inválido"})
+            return
+
+        try:
+            if path == "/api/monitor/tuya/config":
+                save_tuya_config(body)
+                tuya_client.invalidate_cache()
+                self._send_json(200, {"ok": True, "tuya": tuya_client.get_plug_status(force=True)})
+                return
+
+            if path == "/api/monitor/tuya/power":
+                on = bool(body.get("on", True))
+                force = bool(body.get("force", False))
+                cfg = load_tuya_config()
+                if not on and not force and bool(cfg.get("enableWattLock", True)):
+                    safe_max = float(cfg.get("safeMaxWatts", 2.0))
+                    status = tuya_client.get_plug_status(force=True)
+                    power_w = float(status.get("powerW", 0))
+                    if status.get("online") and power_w > safe_max:
+                        self._send_json(
+                            409,
+                            {
+                                "ok": False,
+                                "blockedByWattLock": True,
+                                "powerW": power_w,
+                                "safeMaxWatts": safe_max,
+                                "error": (
+                                    f"Trava de Segurança Tuya ativa: o consumo atual é {power_w} W "
+                                    f"(acima do limite seguro de {safe_max} W). "
+                                    "Desligue a TV Box primeiro ou use o Desligamento Seguro."
+                                ),
+                            },
+                        )
+                        return
+                tuya_client.send_commands([{"code": "switch_1", "value": on}])
+                self._send_json(200, {"ok": True, "tuya": tuya_client.get_plug_status(force=True)})
+                return
+
+            if path == "/api/monitor/tuya/countdown":
+                sec = max(0, min(86400, int(body.get("seconds", 0))))
+                tuya_client.send_commands([{"code": "countdown_1", "value": sec}])
+                self._send_json(200, {"ok": True, "tuya": tuya_client.get_plug_status(force=True)})
+                return
+
+            if path == "/api/monitor/shutdown/hook":
+                cfg = load_tuya_config()
+                if not cfg.get("autoCutOnPoweroff", True):
+                    self._send_json(200, {"ok": True, "armed": False})
+                    return
+                delay_sec = max(30, min(600, int(cfg.get("delayAfterShutdownSec", 90))))
+                tuya_client.send_commands([{"code": "countdown_1", "value": delay_sec}])
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "armed": True,
+                        "delaySec": delay_sec,
+                        "deviceName": cfg.get("deviceName", "Tomadinha"),
+                    },
+                )
+                return
+
+            if path == "/api/monitor/usb/action":
+                action = str(body.get("action", "status")).strip()
+                if action not in ("eject", "mount", "toggle", "status"):
+                    self._send_json(400, {"ok": False, "error": "Ação USB inválida"})
+                    return
+                script = "/usr/local/bin/hd-externo.sh"
+                if not os.path.isfile(script):
+                    self._send_json(404, {"ok": False, "error": "Script hd-externo.sh não encontrado"})
+                    return
+                out = subprocess.check_output([script, action], stderr=subprocess.STDOUT, text=True, timeout=15)
+                self._send_json(200, {"ok": True, "output": out.strip(), "usb": get_usb_disk_status()})
+                return
+
+            if path == "/api/monitor/shutdown/schedule":
+                cfg = load_tuya_config()
+                minutes = int(body.get("minutes", 15))
+                cut_power = bool(body.get("cutPower", True))
+                delay_sec = int(body.get("delayAfterShutdownSec", cfg.get("delayAfterShutdownSec", 90)))
+                mode = str(body.get("mode", "tvbox"))
+                res = scheduler.schedule(minutes, cut_power=cut_power, delay_sec=delay_sec, mode=mode)
+                self._send_json(200, {"ok": True, "shutdown": res})
+                return
+
+            if path == "/api/monitor/shutdown/cancel":
+                res = scheduler.cancel()
+                self._send_json(200, {"ok": True, "shutdown": res})
+                return
+
+            self._send_json(404, {"ok": False, "error": "Rota não encontrada"})
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "error": str(exc)})
+
+
+class DualStackServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+if __name__ == "__main__":
+    # Aquece delta inicial de CPU/Rede antes da primeira requisição
+    collector.collect_fast()
+    print(f"[TV Box Monitor] Rodando em http://0.0.0.0:{PORT}")
+    server = DualStackServer(("::", PORT), MonitorHandler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.shutdown()
