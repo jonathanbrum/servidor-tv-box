@@ -111,3 +111,17 @@ Se preferir usar o terminal, o comando `amigo-drive` já está instalado globalm
   amigo-drive remover lucas
   ```
 
+---
+
+## 🛠️ 6. Solução de Problemas Comuns
+
+### Aviso `"You have been logged out due to inactivity."` logo após entrar
+* **Causa:** O File Browser gera tokens de sessão (JWT) com validade baseada no relógio do servidor. Como a TV Box (`X96Q`) não possui bateria física de relógio (RTC), se o sistema ficar sem sincronia NTP (por exemplo, ao operar no Wi-Fi `wlan0` enquanto o `systemd-networkd` enxerga o cabo `end0` como `offline`), a data do servidor fica atrasada em relação ao seu PC/celular e o navegador derruba a sessão imediatamente.
+* **Solução Permanente Aplicada:** O serviço padrão `systemd-timesyncd` foi substituído pelo **`chrony`**, que sincroniza o relógio via NTP por qualquer interface ativa (cabo ou Wi-Fi) sem depender do estado online do `systemd-networkd`.
+* **Como verificar via SSH:**
+  ```bash
+  timedatectl && chronyc tracking
+  ```
+  *(Confirme que `System clock synchronized: yes` está ativo; se necessário, reinicie o container com `docker restart filebrowser`).*
+
+

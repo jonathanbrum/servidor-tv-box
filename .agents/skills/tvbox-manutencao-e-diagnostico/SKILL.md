@@ -118,6 +118,9 @@ Para garantir que `http://tvbox.local` responda em milissegundos no PC e no celu
   * Gerenciado pelo `NetworkManager` (`nmcli`) com `ipv4.route-metric 600` (fallback automático quando o cabo `end0` está desconectado) e painel visual Web na porta `1885` (`systemctl status tvbox-wifi-webui.service` / `http://tvbox.local:1885`).
 * **Sensor Infravermelho do Controle Remoto (`sunxi-ir` em `/dev/input/event5`):**
   * Protocolo NEC nativo exclusivo (`ir-keytable -p nec`) e central web de mapeamento/ações rodando na porta `1886` (`systemctl status tvbox-remote-hub.service` / `http://tvbox.local:1886`), consumindo apenas ~11 MB de RAM para disparar `poweroff`, `reboot`, limpeza de RAM e containers.
+* **Sincronização de Relógio (NTP com `chrony`):**
+  * A placa não possui bateria RTC física. Quando conectada via Wi-Fi (`wlan0` pelo `NetworkManager`) com cabo (`end0`) desconectado, o `systemd-networkd` reporta `Online state: offline`, fazendo o `systemd-timesyncd` parar de sincronizar (o que quebra tokens JWT como o do File Browser, causando `"You have been logged out due to inactivity."`).
+  * Por isso o servidor utiliza **`chrony`** no lugar do `systemd-timesyncd`. Valide com `timedatectl` (`System clock synchronized: yes`) e `chronyc tracking`.
 
 ---
 

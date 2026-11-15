@@ -506,6 +506,7 @@ def run_action_by_id(action_id, button_name="Manual", scancode="SYS", button_id=
         elif act_type in ("shell", "bash"):
             cmd = act_cmd.strip()
             if cmd:
+                log_event(scancode, button_name, f"⏳ Executando [{act_name}]...", "info", button_id)
                 res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20)
                 if res.returncode == 0:
                     out = (res.stdout or "").strip().splitlines()
@@ -561,9 +562,8 @@ def check_sequence_match(buffer_items, target_tokens):
 def process_key_event(source, key_id=None, key_name=None, scancode=None):
     now = time.time()
     
-    # 1. Feedback visual e físico imediato se não estiver no ciclo de piscar desbloqueado
-    if not state.get("is_unlocked", False):
-        play_led_pattern("ir_receive")
+    # 1. Feedback visual imediato ao receber qualquer tecla (inclusive quando desbloqueado)
+    play_led_pattern("ir_receive", force=True)
 
     # Normaliza botão se tivermos o scancode ou id
     matched_btn = None
