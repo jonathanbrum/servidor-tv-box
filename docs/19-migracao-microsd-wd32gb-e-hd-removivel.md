@@ -61,3 +61,7 @@ O script `/usr/local/bin/hd-externo.sh` suporta os comandos `mount`, `eject`, `t
 
 ### C. Ação no Controle Remoto IR (`tvbox-remote-hub` — porta `1886`)
 Foi adicionada ao catálogo `/etc/tvbox-remote/config.json` a ação **`act-hd-toggle` (`⏏️ Montar/Ejetar HD Externo`)**, que executa `/usr/local/bin/hd-externo.sh toggle`. Basta vincular essa ação a qualquer botão do controle remoto na interface Web (`http://<IP_DA_TV_BOX>:1886`).
+
+### D. Cotas de Usuários (`amigo-drive` — porta `1887`) no HD Externo
+* O gestor `/usr/local/bin/amigo-drive` (`amigo-drive.service`) foi adaptado para criar os discos virtuais `.img` de novos usuários diretamente na pasta `quotas/` do HD Externo (detectado dinamicamente pelo `UUID=f92447b4-a725-4dbb-a5d0-1218125ff5e7`), gravando a entrada no `/etc/fstab` com `nofail,x-systemd.device-timeout=2` para não travar o boot caso o HD esteja desconectado.
+* Ao acionar `hd-externo.sh eject`, todas as montagens `loop` de usuários hospedadas no HD são desmontadas automaticamente antes do `umount` principal e do `hdparm -y`; ao montar novamente (`hd-externo.sh mount`), elas são remontadas via `mount -a` e o `filebrowser` é reiniciado.
