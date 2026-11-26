@@ -87,6 +87,78 @@ def save_tuya_config(new_fields):
     return current
 
 
+def default_cooling_config():
+    return {
+        "enabled": False,
+        "deviceId": "",
+        "deviceName": "Cooler TV Box",
+        "switchCode": "switch_1",
+        "onTempC": 62.0,
+        "offTempC": 52.0,
+        "minRunSec": 120,
+        "pollIntervalSec": 15,
+    }
+
+
+def load_cooling_config():
+    cfg = load_tuya_config()
+    raw = cfg.get("cooling")
+    merged = default_cooling_config()
+    if isinstance(raw, dict):
+        merged.update(raw)
+    return merged
+
+
+def save_cooling_config(new_fields):
+    """Atualiza bloco 'cooling' dentro de tuya.json preservando credenciais e tomada principal."""
+    path = get_active_tuya_config_path()
+    current = load_tuya_config()
+    if "enabled" not in current:
+        current["enabled"] = True
+
+    cooling = default_cooling_config()
+    if isinstance(current.get("cooling"), dict):
+        cooling.update(current["cooling"])
+
+    allowed_casts = {
+        "enabled": bool,
+        "deviceId": lambda v: str(v).strip(),
+        "deviceName": lambda v: str(v).strip() or "Cooler TV Box",
+        "switchCode": lambda v: str(v).strip() or "switch_1",
+        "onTempC": lambda v: round(max(35.0, min(90.0, float(v))), 1),
+        "offTempC": lambda v: round(max(25.0, min(85.0, float(v))), 1),
+        "minRunSec": lambda v: max(15, min(3600, int(v))),
+        "pollIntervalSec": lambda v: max(5, min(120, int(v))),
+    }
+    for key, caster in allowed_casts.items():
+        if key in new_fields and new_fields[key] is not None:
+            cooling[key] = caster(new_fields[key])
+
+    main_dev = str(current.get("deviceId", "")).strip()
+    if cooling["deviceId"] and main_dev and cooling["deviceId"] == main_dev:
+        raise ValueError(
+            "A tomada do cooler não pode ser a mesma tomada principal da TV Box "
+            "(isso cortaria a energia do próprio servidor). Selecione a segunda tomadinha!"
+        )
+
+    if cooling["offTempC"] > cooling["onTempC"] - 2.0:
+        cooling["offTempC"] = round(max(25.0, cooling["onTempC"] - 2.0), 1)
+
+    current["cooling"] = cooling
+
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(current, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+    return cooling
+
+
 class TuyaRestClient:
     """Cliente leve da Tuya Cloud API v1.0 usando apenas stdlib Python."""
 
@@ -240,9 +312,11 @@ class TuyaRestClient:
             status_list = d.get("status") or []
             dps = {item["code"]: item["value"] for item in status_list if isinstance(item, dict) and "code" in item}
             switch_val = False
+            switch_code = "switch_1"
             for code in ("switch_1", "switch"):
                 if code in dps:
                     switch_val = bool(dps[code])
+                    switch_code = code
                     break
             has_watt = "cur_power" in dps
             devices.append(
@@ -252,6 +326,7 @@ class TuyaRestClient:
                     "category": d.get("category", ""),
                     "online": bool(d.get("online", False)),
                     "isOn": switch_val,
+                    "switchCode": switch_code,
                     "hasWattmeter": has_watt,
                     "powerW": round(float(dps.get("cur_power", 0)) / 10.0, 1) if has_watt else None,
                     "voltageV": round(float(dps.get("cur_voltage", 0)) / 10.0, 1) if "cur_voltage" in dps else None,
@@ -263,19 +338,45 @@ class TuyaRestClient:
         self._cached_status = None
         self._cached_at = 0.0
 
-    def send_commands(self, commands):
-        cfg = load_tuya_config()
-        device_id = str(cfg.get("deviceId", "")).strip()
+    def get_device_switch_status(self, device_id):
+        """Consulta estado (online, isOn, switchCode, powerW) de um dispositivo Tuya específico."""
+        device_id = str(device_id or "").strip()
         if not device_id:
+            raise RuntimeError("deviceId não configurado")
+        res = self.request("GET", f"/v1.0/devices/{device_id}/status")
+        if not res.get("success"):
+            raise RuntimeError(res.get("msg") or "Falha ao consultar dispositivo Tuya")
+        dps = {item["code"]: item["value"] for item in res.get("result", [])}
+        switch_code = "switch_1"
+        is_on = False
+        for code in ("switch_1", "switch"):
+            if code in dps:
+                switch_code = code
+                is_on = bool(dps[code])
+                break
+        has_watt = "cur_power" in dps
+        return {
+            "online": True,
+            "isOn": is_on,
+            "switchCode": switch_code,
+            "hasWattmeter": has_watt,
+            "powerW": round(float(dps.get("cur_power", 0)) / 10.0, 1) if has_watt else None,
+        }
+
+    def send_commands(self, commands, device_id=None):
+        cfg = load_tuya_config()
+        target_id = str(device_id or cfg.get("deviceId", "")).strip()
+        if not target_id:
             raise RuntimeError("deviceId não configurado")
         res = self.request(
             "POST",
-            f"/v1.0/devices/{device_id}/commands",
+            f"/v1.0/devices/{target_id}/commands",
             body={"commands": commands},
         )
         if not res.get("success"):
             raise RuntimeError(res.get("msg") or "Falha ao enviar comando Tuya")
-        self._cached_at = 0.0
+        if not device_id or target_id == str(cfg.get("deviceId", "")).strip():
+            self._cached_at = 0.0
         return res
 
 
@@ -651,6 +752,220 @@ class ShutdownScheduler:
 scheduler = ShutdownScheduler()
 
 
+class CoolingController:
+    """Termostato inteligente: controla uma segunda tomada Tuya para o cooler por temperatura do SoC."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._is_on = None
+        self._online = False
+        self._power_w = None
+        self._switch_code = "switch_1"
+        self._last_temp_c = 0.0
+        self._turned_on_at = 0.0
+        self._last_sync_at = 0.0
+        self._last_action = "Aguardando configuração"
+        self._last_action_at = 0
+        self._last_error = ""
+        self._history = []
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def _read_soc_temp(self):
+        try:
+            with open("/sys/class/thermal/thermal_zone0/temp", "r", encoding="utf-8") as f:
+                raw = int(f.read().strip())
+            return round(raw / (1000.0 if raw > 200 else 1.0), 1)
+        except Exception:
+            return 0.0
+
+    def _record_event(self, event, temp_c):
+        self._history.insert(
+            0,
+            {
+                "ts": int(time.time()),
+                "event": event,
+                "tempC": temp_c,
+            },
+        )
+        if len(self._history) > 20:
+            self._history = self._history[:20]
+
+    def sync_device(self, force=False):
+        cfg = load_cooling_config()
+        dev_id = cfg.get("deviceId", "")
+        if not dev_id:
+            with self._lock:
+                self._online = False
+                self._is_on = None
+                self._power_w = None
+                self._last_error = ""
+            return
+        now = time.time()
+        if not force and self._last_sync_at and (now - self._last_sync_at) < 30.0:
+            return
+        try:
+            st = tuya_client.get_device_switch_status(dev_id)
+            with self._lock:
+                self._online = st["online"]
+                self._is_on = st["isOn"]
+                self._switch_code = st["switchCode"]
+                self._power_w = st["powerW"]
+                self._last_sync_at = now
+                self._last_error = ""
+                if self._is_on and self._turned_on_at == 0.0:
+                    self._turned_on_at = now
+        except Exception as exc:
+            with self._lock:
+                self._online = False
+                self._last_error = str(exc)
+
+    def evaluate(self, force_sync=False):
+        cfg = load_cooling_config()
+        dev_id = cfg.get("deviceId", "")
+        temp_c = self._read_soc_temp()
+
+        with self._lock:
+            self._last_temp_c = temp_c
+
+        if not dev_id:
+            with self._lock:
+                self._last_action = "Selecione a tomada do cooler abaixo"
+            return
+
+        if force_sync or self._is_on is None or (time.time() - self._last_sync_at) > 60.0:
+            self.sync_device(force=force_sync)
+
+        if not cfg.get("enabled"):
+            with self._lock:
+                state_txt = "Ligado" if self._is_on else "Desligado"
+                self._last_action = f"Modo Manual ({state_txt} · {temp_c}°C)"
+            return
+
+        on_temp = float(cfg.get("onTempC", 62.0))
+        off_temp = float(cfg.get("offTempC", 52.0))
+        min_run = int(cfg.get("minRunSec", 120))
+        switch_code = self._switch_code or cfg.get("switchCode", "switch_1")
+        now = time.time()
+
+        try:
+            if temp_c >= on_temp and not self._is_on:
+                tuya_client.send_commands([{"code": switch_code, "value": True}], device_id=dev_id)
+                with self._lock:
+                    self._is_on = True
+                    self._online = True
+                    self._turned_on_at = now
+                    self._last_sync_at = now
+                    self._last_error = ""
+                    self._last_action = f"Ligado automaticamente ({temp_c}°C ≥ {on_temp}°C)"
+                    self._last_action_at = int(now)
+                    self._record_event(f"🌀 Ligado (Auto · ≥ {on_temp}°C)", temp_c)
+                print(f"[Cooling] {self._last_action}")
+            elif temp_c <= off_temp and self._is_on:
+                elapsed = now - self._turned_on_at
+                if elapsed < min_run:
+                    rem = int(min_run - elapsed)
+                    with self._lock:
+                        self._last_action = f"Resfriando ({temp_c}°C ≤ {off_temp}°C · cooldown {rem}s)"
+                else:
+                    tuya_client.send_commands([{"code": switch_code, "value": False}], device_id=dev_id)
+                    with self._lock:
+                        self._is_on = False
+                        self._online = True
+                        self._turned_on_at = 0.0
+                        self._last_sync_at = now
+                        self._last_error = ""
+                        self._last_action = f"Standby automático ({temp_c}°C ≤ {off_temp}°C)"
+                        self._last_action_at = int(now)
+                        self._record_event(f"❄️ Standby (Auto · ≤ {off_temp}°C)", temp_c)
+                    print(f"[Cooling] {self._last_action}")
+            else:
+                with self._lock:
+                    if self._is_on:
+                        self._last_action = f"Resfriando ({temp_c}°C · desliga em ≤ {off_temp}°C)"
+                    else:
+                        self._last_action = f"Standby silencioso ({temp_c}°C · liga em ≥ {on_temp}°C)"
+        except Exception as exc:
+            with self._lock:
+                self._last_error = str(exc)
+                self._last_action = f"Erro ao acionar tomada: {exc}"
+
+    def manual_power(self, on):
+        cfg = load_cooling_config()
+        dev_id = cfg.get("deviceId", "")
+        if not dev_id:
+            raise RuntimeError("Nenhuma tomada configurada para o cooler.")
+        if self._is_on is None:
+            self.sync_device(force=True)
+        switch_code = self._switch_code or cfg.get("switchCode", "switch_1")
+        temp_c = self._read_soc_temp()
+        tuya_client.send_commands([{"code": switch_code, "value": bool(on)}], device_id=dev_id)
+        now = time.time()
+        with self._lock:
+            self._is_on = bool(on)
+            self._online = True
+            self._turned_on_at = now if on else 0.0
+            self._last_sync_at = now
+            self._last_error = ""
+            self._last_temp_c = temp_c
+            self._last_action = f"Manual: {'Ligado' if on else 'Desligado'} ({temp_c}°C)"
+            self._last_action_at = int(now)
+            self._record_event(f"👆 {'Ligado' if on else 'Desligado'} (Manual)", temp_c)
+        return self.status()
+
+    def trigger_check(self, force_sync=False):
+        if force_sync:
+            self._last_sync_at = 0.0
+        self._wake.set()
+
+    def _loop(self):
+        time.sleep(3)
+        while True:
+            try:
+                self.evaluate()
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = str(exc)
+            cfg = load_cooling_config()
+            wait_sec = max(5, min(120, int(cfg.get("pollIntervalSec", 15))))
+            self._wake.wait(timeout=wait_sec)
+            self._wake.clear()
+
+    def status(self, refresh=False):
+        if refresh:
+            self.sync_device(force=True)
+        cfg = load_cooling_config()
+        with self._lock:
+            now = time.time()
+            cooldown_rem = 0
+            if self._is_on and self._turned_on_at > 0:
+                cooldown_rem = max(0, int(int(cfg.get("minRunSec", 120)) - (now - self._turned_on_at)))
+            return {
+                "configured": bool(cfg.get("deviceId")),
+                "enabled": bool(cfg.get("enabled", False)),
+                "deviceId": cfg.get("deviceId", ""),
+                "deviceName": cfg.get("deviceName", "Cooler TV Box"),
+                "switchCode": self._switch_code or cfg.get("switchCode", "switch_1"),
+                "onTempC": float(cfg.get("onTempC", 62.0)),
+                "offTempC": float(cfg.get("offTempC", 52.0)),
+                "minRunSec": int(cfg.get("minRunSec", 120)),
+                "pollIntervalSec": int(cfg.get("pollIntervalSec", 15)),
+                "online": self._online,
+                "isOn": bool(self._is_on) if self._is_on is not None else False,
+                "powerW": self._power_w,
+                "tempC": self._last_temp_c or self._read_soc_temp(),
+                "cooldownRemainingSec": cooldown_rem,
+                "lastAction": self._last_action,
+                "lastActionAt": self._last_action_at,
+                "error": self._last_error,
+                "history": list(self._history),
+            }
+
+
+cooling_ctrl = CoolingController()
+
+
 def get_usb_disk_status():
     """Consulta estado do HD externo USB via hd-externo.sh e /dev/sda."""
     script = "/usr/local/bin/hd-externo.sh"
@@ -720,9 +1035,16 @@ class MonitorHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "system": collector.collect_fast(),
                 "tuya": tuya_client.get_plug_status(force=force_tuya),
+                "cooling": cooling_ctrl.status(refresh=force_tuya),
                 "shutdown": scheduler.status(),
             }
             self._send_json(200, payload)
+            return
+
+        if path == "/api/monitor/cooling":
+            qs = parse_qs(parsed.query)
+            force = qs.get("refresh", ["1"])[0] == "1"
+            self._send_json(200, {"ok": True, "cooling": cooling_ctrl.status(refresh=force)})
             return
 
         if path == "/api/monitor/processes":
@@ -738,6 +1060,7 @@ class MonitorHandler(BaseHTTPRequestHandler):
         if path == "/api/monitor/tuya/devices":
             try:
                 cfg = load_tuya_config()
+                cooling_cfg = load_cooling_config()
                 devices = tuya_client.list_home_devices()
                 self._send_json(
                     200,
@@ -745,6 +1068,7 @@ class MonitorHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "devices": devices,
                         "currentDeviceId": cfg.get("deviceId", ""),
+                        "coolingDeviceId": cooling_cfg.get("deviceId", ""),
                     },
                 )
             except Exception as exc:
@@ -770,6 +1094,23 @@ class MonitorHandler(BaseHTTPRequestHandler):
                 save_tuya_config(body)
                 tuya_client.invalidate_cache()
                 self._send_json(200, {"ok": True, "tuya": tuya_client.get_plug_status(force=True)})
+                return
+
+            if path == "/api/monitor/cooling/config":
+                try:
+                    save_cooling_config(body)
+                except ValueError as ve:
+                    self._send_json(400, {"ok": False, "error": str(ve)})
+                    return
+                cooling_ctrl.trigger_check(force_sync=True)
+                time.sleep(0.3)
+                self._send_json(200, {"ok": True, "cooling": cooling_ctrl.status(refresh=True)})
+                return
+
+            if path == "/api/monitor/cooling/power":
+                on = bool(body.get("on", True))
+                st = cooling_ctrl.manual_power(on)
+                self._send_json(200, {"ok": True, "cooling": st})
                 return
 
             if path == "/api/monitor/tuya/power":

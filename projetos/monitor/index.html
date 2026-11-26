@@ -269,6 +269,13 @@
             <div class="nav-sub" id="sub-power">-- W · -- V</div>
           </div>
         </button>
+        <button class="nav-card" data-view="cooling">
+          <canvas class="mini-canvas" id="mini-cooling" width="64" height="40"></canvas>
+          <div class="nav-info">
+            <div class="nav-title" id="nav-cooling-title">❄️ Resfriamento</div>
+            <div class="nav-sub" id="sub-cooling">--°C · Standby</div>
+          </div>
+        </button>
       </aside>
 
       <div class="detail-pane" id="detail-pane"></div>
@@ -322,12 +329,14 @@
       disk: Array(MAX_PTS).fill(0),
       net: Array(MAX_PTS).fill(0),
       power: Array(MAX_PTS).fill(0),
+      temp: Array(MAX_PTS).fill(0),
     };
 
     let activeTab = "perf";
     let activeView = "cpu";
     let latestData = null;
     let renderedPowerView = false;
+    let renderedCoolingView = false;
     let cachedTuyaDevices = null;
     let usbStatusText = "--";
     let usbFeedbackMsg = "";
@@ -421,9 +430,55 @@
       drawChart(document.getElementById("main-chart"), hist.power, "#facc15", maxW);
     }
 
+    function updateCoolingDynamicFields(cooling, sys) {
+      const tempC = sys?.cpu?.tempC ?? cooling.tempC ?? 0;
+      const maxT = Math.max(85, ...hist.temp);
+      const statusHtml = !cooling.configured
+        ? `<span class="pill-off">Selecione uma tomada abaixo</span>`
+        : cooling.error
+          ? `<span class="pill-off">Erro (${cooling.error})</span>`
+          : cooling.isOn
+            ? `<span class="pill-on">● 🌀 Cooler Ligado (Resfriando)</span>`
+            : `<span style="color:var(--accent);font-weight:600;">● ❄️ Standby (Desligado)</span>`;
+
+      const elTitle = document.getElementById("cl-title");
+      if (elTitle) elTitle.textContent = `❄️ Resfriamento — ${cooling.deviceName || "Cooler TV Box"}`;
+      const elStatus = document.getElementById("cl-status");
+      if (elStatus) elStatus.innerHTML = statusHtml;
+      const elTemp = document.getElementById("cl-temp");
+      if (elTemp) elTemp.textContent = `${tempC}°C`;
+      const elState = document.getElementById("cl-state");
+      if (elState) elState.textContent = cooling.isOn ? "🌀 Ligado" : "❄️ Standby";
+      const elStateSub = document.getElementById("cl-state-sub");
+      if (elStateSub) {
+        const modeTxt = cooling.enabled ? "Termostato Automático" : "Modo Manual";
+        const pwTxt = cooling.powerW != null ? ` · ${cooling.powerW} W` : "";
+        elStateSub.textContent = `${modeTxt}${pwTxt}`;
+      }
+      const elRange = document.getElementById("cl-range");
+      if (elRange) elRange.textContent = `≥ ${cooling.onTempC ?? 62}°C / ≤ ${cooling.offTempC ?? 52}°C`;
+      const elAction = document.getElementById("cl-action");
+      if (elAction) elAction.textContent = cooling.lastAction || "--";
+      const elLegend = document.getElementById("cl-legend-range");
+      if (elLegend) elLegend.textContent = `Liga ≥ ${cooling.onTempC ?? 62}°C · Desliga ≤ ${cooling.offTempC ?? 52}°C · Máx: ${maxT.toFixed(0)}°C`;
+
+      const histEl = document.getElementById("cl-history");
+      if (histEl) {
+        const items = cooling.history || [];
+        histEl.innerHTML = items.length
+          ? items.map(h => {
+              const dt = new Date(h.ts * 1000).toLocaleTimeString("pt-BR");
+              return `<tr><td>${dt}</td><td>${h.event}</td><td>${h.tempC}°C</td></tr>`;
+            }).join("")
+          : `<tr><td colspan="3" style="color:var(--muted)">Nenhum acionamento registrado ainda.</td></tr>`;
+      }
+      drawChart(document.getElementById("main-chart"), hist.temp, "#06b6d4", maxT);
+    }
+
     function renderDetail() {
       const pane = document.getElementById("detail-pane");
       if (activeView !== "power") renderedPowerView = false;
+      if (activeView !== "cooling") renderedCoolingView = false;
 
       if (!latestData) {
         pane.innerHTML = "<p style='color:var(--muted)'>Conectando ao servidor...</p>";
@@ -431,6 +486,7 @@
       }
       const sys = latestData.system;
       const tuya = latestData.tuya || {};
+      const cooling = latestData.cooling || {};
       const sd = latestData.shutdown || {};
 
       if (activeView === "cpu") {
@@ -628,6 +684,105 @@
             </p>
           </div>`;
         updatePowerDynamicFields(tuya, sd);
+      } else if (activeView === "cooling") {
+        if (renderedCoolingView) {
+          updateCoolingDynamicFields(cooling, sys);
+          return;
+        }
+        renderedCoolingView = true;
+        const mainId = tuya.deviceId || "";
+        const coolingOptions = (cachedTuyaDevices && cachedTuyaDevices.length)
+          ? `<option value="">-- Selecione a tomada do cooler --</option>` + cachedTuyaDevices.map(d => {
+              const isMain = mainId && d.id === mainId;
+              const tag = isMain ? " [Tomada Principal TV Box]" : "";
+              return `<option value="${d.id}" data-name="${d.name}" data-switch="${d.switchCode || "switch_1"}" ${d.id === cooling.deviceId ? "selected" : ""} ${isMain ? "disabled" : ""}>${d.name}${tag} (${d.online ? "Online" : "Offline"})</option>`;
+            }).join("")
+          : (cooling.deviceId
+              ? `<option value="${cooling.deviceId}" data-name="${cooling.deviceName || "Cooler TV Box"}" data-switch="${cooling.switchCode || "switch_1"}" selected>${cooling.deviceName || "Cooler TV Box"} (${cooling.deviceId})</option>`
+              : `<option value="" selected>-- Clique em "Carregar Tomadas" para escolher --</option>`);
+
+        pane.innerHTML = `
+          <div class="detail-header">
+            <h1 id="cl-title">❄️ Resfriamento — ${cooling.deviceName || "Cooler TV Box"}</h1>
+            <span id="cl-status"></span>
+          </div>
+
+          <div class="panel" style="border-color:rgba(6,182,212,0.35);background:rgba(6,182,212,0.06);">
+            <p style="font-size:12px;color:var(--text);line-height:1.5;">
+              ❄️ <strong>Modo Standby / Termostato Inteligente:</strong> Como as portas USB da placa X96Q possuem 5V contínuos, esta função usa uma <strong>segunda tomada Tuya</strong> dedicada para ligar o cooler apenas quando a CPU ultrapassar a temperatura configurada e desligar automaticamente após resfriar (com histerese e cooldown para proteger o relé).
+            </p>
+          </div>
+
+          <div class="chart-box">
+            <canvas id="main-chart" width="800" height="200"></canvas>
+            <div class="chart-legend"><span>Temperatura do SoC (°C)</span><span id="cl-legend-range">--</span></div>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-card"><div class="stat-label">Temperatura SoC</div><div class="stat-val" id="cl-temp">--°C</div><div class="stat-extra">Sensor thermal_zone0</div></div>
+            <div class="stat-card"><div class="stat-label">Estado do Cooler</div><div class="stat-val" id="cl-state">--</div><div class="stat-extra" id="cl-state-sub">--</div></div>
+            <div class="stat-card"><div class="stat-label">Faixa do Termostato</div><div class="stat-val" style="font-size:17px" id="cl-range">--</div><div class="stat-extra">Histerese anti-clique</div></div>
+            <div class="stat-card"><div class="stat-label">Status / Última Ação</div><div class="stat-val" style="font-size:13px;font-weight:500" id="cl-action">--</div></div>
+          </div>
+
+          <div class="panel">
+            <h3>🌀 Controle Manual do Cooler</h3>
+            <div class="row">
+              <button class="btn btn-primary" onclick="setCoolingPower(true)">🌀 Ligar Cooler Agora</button>
+              <button class="btn btn-warn" onclick="setCoolingPower(false)">⏹️ Desligar Cooler</button>
+              <button class="btn" onclick="poll(true)">↻ Sincronizar Status</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>⚙️ Configurar Termostato de Resfriamento</h3>
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div class="row">
+                <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;font-weight:600;">
+                  <input type="checkbox" id="cl-cfg-enabled" ${cooling.enabled ? "checked" : ""} />
+                  ❄️ Ativar Termostato Automático (Standby por Temperatura)
+                </label>
+              </div>
+              <div class="row">
+                <label style="font-size:13px;min-width:155px;">Tomada do Cooler:</label>
+                <select id="cl-cfg-device" style="min-width:260px;">${coolingOptions}</select>
+                <button class="btn" onclick="loadCoolingDevices()">🔍 Carregar Tomadas da Conta Tuya</button>
+              </div>
+              <div class="row">
+                <label style="font-size:13px;min-width:155px;">Ligar cooler em (≥ °C):</label>
+                <input type="number" id="cl-cfg-on" step="0.5" min="35" max="90" value="${cooling.onTempC ?? 62}" style="width:90px" />
+                <span style="font-size:12px;color:var(--muted)">°C</span>
+                <label style="font-size:13px;margin-left:12px;">Desligar em (≤ °C):</label>
+                <input type="number" id="cl-cfg-off" step="0.5" min="25" max="85" value="${cooling.offTempC ?? 52}" style="width:90px" />
+                <span style="font-size:12px;color:var(--muted)">°C</span>
+              </div>
+              <div class="row">
+                <label style="font-size:13px;min-width:155px;">Tempo mínimo ligado:</label>
+                <input type="number" id="cl-cfg-minrun" min="15" max="3600" value="${cooling.minRunSec ?? 120}" style="width:90px" />
+                <span style="font-size:12px;color:var(--muted)">segundos (protege o relé)</span>
+                <label style="font-size:13px;margin-left:12px;">Checar a cada:</label>
+                <input type="number" id="cl-cfg-poll" min="5" max="120" value="${cooling.pollIntervalSec ?? 15}" style="width:80px" />
+                <span style="font-size:12px;color:var(--muted)">s</span>
+              </div>
+              <div class="row">
+                <button class="btn btn-primary" onclick="saveCoolingConfig()">💾 Salvar Termostato no Servidor</button>
+                <span id="cl-cfg-msg" style="font-size:12px;color:var(--accent)"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>🕒 Histórico Recente de Acionamentos</h3>
+            <table>
+              <thead>
+                <tr><th>Horário</th><th>Evento</th><th>Temperatura SoC</th></tr>
+              </thead>
+              <tbody id="cl-history">
+                <tr><td colspan="3" style="color:var(--muted)">Nenhum acionamento registrado ainda.</td></tr>
+              </tbody>
+            </table>
+          </div>`;
+        updateCoolingDynamicFields(cooling, sys);
       }
     }
 
@@ -685,6 +840,83 @@
         if (msgAfter) msgAfter.textContent = "✅ Configurações salvas e aplicadas no servidor!";
       } catch (e) {
         if (msg) msg.textContent = "Falha de comunicação ao salvar.";
+      }
+    }
+
+    async function loadCoolingDevices() {
+      const msg = document.getElementById("cl-cfg-msg");
+      if (msg) msg.textContent = "Consultando tomadas na Tuya Cloud...";
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/tuya/devices`);
+        const json = await res.json();
+        if (!json.ok) {
+          if (msg) msg.textContent = "Erro: " + (json.error || "falha ao listar");
+          return;
+        }
+        cachedTuyaDevices = json.devices || [];
+        const sel = document.getElementById("cl-cfg-device");
+        const mainId = json.currentDeviceId || "";
+        const coolId = json.coolingDeviceId || "";
+        if (sel && cachedTuyaDevices.length) {
+          sel.innerHTML = `<option value="">-- Selecione a tomada do cooler --</option>` + cachedTuyaDevices.map(d => {
+            const isMain = mainId && d.id === mainId;
+            const tag = isMain ? " [Tomada Principal TV Box]" : "";
+            return `<option value="${d.id}" data-name="${d.name}" data-switch="${d.switchCode || "switch_1"}" ${d.id === coolId ? "selected" : ""} ${isMain ? "disabled" : ""}>${d.name}${tag} (${d.online ? "Online" : "Offline"})</option>`;
+          }).join("");
+        }
+        if (msg) msg.textContent = `✅ ${cachedTuyaDevices.length} dispositivo(s) carregado(s). Escolha a tomada do cooler!`;
+      } catch (e) {
+        if (msg) msg.textContent = "Erro de rede ao consultar Tuya.";
+      }
+    }
+
+    async function saveCoolingConfig() {
+      const msg = document.getElementById("cl-cfg-msg");
+      const sel = document.getElementById("cl-cfg-device");
+      const opt = sel && sel.selectedOptions ? sel.selectedOptions[0] : null;
+      const payload = {
+        enabled: Boolean(document.getElementById("cl-cfg-enabled")?.checked),
+        deviceId: sel ? sel.value : "",
+        deviceName: opt && sel.value ? (opt.dataset.name || opt.textContent.split(" (")[0]) : "Cooler TV Box",
+        switchCode: opt && opt.dataset.switch ? opt.dataset.switch : "switch_1",
+        onTempC: Number(document.getElementById("cl-cfg-on")?.value || 62),
+        offTempC: Number(document.getElementById("cl-cfg-off")?.value || 52),
+        minRunSec: Number(document.getElementById("cl-cfg-minrun")?.value || 120),
+        pollIntervalSec: Number(document.getElementById("cl-cfg-poll")?.value || 15),
+      };
+      if (msg) msg.textContent = "Salvando termostato...";
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/cooling/config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!json.ok) {
+          if (msg) msg.textContent = "⚠️ " + (json.error || "Erro ao salvar");
+          return;
+        }
+        renderedCoolingView = false;
+        await poll(true);
+        const msgAfter = document.getElementById("cl-cfg-msg");
+        if (msgAfter) msgAfter.textContent = "✅ Termostato salvo e ativo no servidor!";
+      } catch (e) {
+        if (msg) msg.textContent = "Falha de comunicação ao salvar.";
+      }
+    }
+
+    async function setCoolingPower(on) {
+      try {
+        const res = await fetch(`${API_BASE}/api/monitor/cooling/power`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ on }),
+        });
+        const json = await res.json();
+        if (!json.ok) alert("Erro: " + (json.error || "falha ao controlar cooler"));
+        await poll(true);
+      } catch (e) {
+        alert("Erro de comunicação ao acionar tomada do cooler.");
       }
     }
 
@@ -769,6 +1001,7 @@
         latestData = data;
         const sys = data.system;
         const tuya = data.tuya || {};
+        const cooling = data.cooling || {};
 
         document.getElementById("hdr-host").textContent = `${sys.hostname} · ${sys.arch}`;
         document.getElementById("hdr-uptime").textContent = `Uptime: ${fmtUptime(sys.cpu.uptimeSec)}`;
@@ -778,6 +1011,7 @@
         pushHist(hist.disk, sys.disks[0]?.percent || 0);
         pushHist(hist.net, sys.network.rxBps + sys.network.txBps);
         pushHist(hist.power, tuya.powerW || 0);
+        pushHist(hist.temp, sys.cpu.tempC || 0);
 
         document.getElementById("sub-cpu").textContent = `${sys.cpu.percent}% · ${sys.cpu.tempC}°C`;
         document.getElementById("sub-mem").textContent = `${fmtBytes(sys.memory.ramUsed)} / ${fmtBytes(sys.memory.ramTotal)}`;
@@ -787,12 +1021,18 @@
         document.getElementById("sub-power").textContent = tuya.configured
           ? `${tuya.powerW ?? 0} W · ${tuya.voltageV ?? 0} V`
           : "Não configurada";
+        document.getElementById("sub-cooling").textContent = !cooling.configured
+          ? `${sys.cpu.tempC}°C · Configurar`
+          : cooling.isOn
+            ? `${sys.cpu.tempC}°C · 🌀 Ligado`
+            : `${sys.cpu.tempC}°C · ${cooling.enabled ? "Standby" : "Manual (Off)"}`;
 
         drawChart(document.getElementById("mini-cpu"), hist.cpu, "#38bdf8", 100);
         drawChart(document.getElementById("mini-mem"), hist.mem, "#a855f7", 100);
         drawChart(document.getElementById("mini-disk"), hist.disk, "#22c55e", 100);
         drawChart(document.getElementById("mini-net"), hist.net, "#f59e0b", Math.max(1024 * 100, ...hist.net));
         drawChart(document.getElementById("mini-power"), hist.power, "#facc15", Math.max(20, ...hist.power));
+        drawChart(document.getElementById("mini-cooling"), hist.temp, "#06b6d4", Math.max(85, ...hist.temp));
 
         const banner = document.getElementById("shutdown-banner");
         if (data.shutdown?.scheduled) {
