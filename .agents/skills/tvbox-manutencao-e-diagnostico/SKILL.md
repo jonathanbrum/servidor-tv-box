@@ -90,7 +90,17 @@ docker image prune -f
 apt clean
 ```
 
-### 4.1. Diagnóstico do Erro `"Failed to load apps, please refresh later."` no CasaOS
+### 4.1. Alto Consumo Contínuo de CPU no `dockerd` / `containerd`
+Se `dockerd` e `containerd` aparecerem consumindo 20%–30%+ de CPU continuamente mesmo com o servidor ocioso, verifique os três gatilhos mais comuns:
+1. **Healthchecks agressivos em containers** (ex.: `filebrowser/filebrowser:latest` traz `Interval: 5s` embutido na imagem). Inspecione com:
+   ```bash
+   docker inspect --format '{{.Name}} -> {{json .Config.Healthcheck}}' $(docker ps -q)
+   ```
+   Se houver intervalo muito curto (`5s`), desative no `docker-compose.yml` com `healthcheck: { disable: true }` e recrie com `docker compose up -d`.
+2. **Aba do CasaOS aberta fazendo polling em `/v2/app_management/web/appgrid`** (a cada 5s) ou container sem `x-casaos` gerando erros repetidos em `journalctl -u casaos-app-management`.
+3. **Polling excessivo de `docker stats --no-stream`**: O `tvbox-monitor` (`:1888`) usa cache de `10s` com lock no backend e pausa automática quando a aba do navegador está em segundo plano (`document.hidden`).
+
+### 4.2. Diagnóstico do Erro `"Failed to load apps, please refresh later."` no CasaOS
 Quando o painel do CasaOS carrega o status de CPU/RAM/Disco mas não exibe os ícones dos aplicativos e mostra o aviso `"Failed to load apps, please refresh later."`, a rota `/v2/app_management/web/appgrid` do serviço `casaos-app-management` está:
 1. Demorando mais de 30 segundos para responder porque o `dockerd` está sobrecarregado por algum container pesado/incompatível com 1 GB de RAM em loop/`unhealthy` (ex.: `frigate` NVR com IA/OpenCV que exige 4 GB+ de RAM e eleva o *Load Average* para `20+`); ou
 2. Perdendo o registro de rota no `casaos-gateway`.
@@ -108,7 +118,7 @@ systemctl restart casaos-app-management
 curl -s -o /dev/null -w 'appgrid HTTP: %{http_code} in %{time_total}s\n' http://127.0.0.1/v2/app_management/web/appgrid
 ```
 
-### 4.2. Diagnóstico de Lentidão no `tvbox.local` (mDNS / Avahi), Wi-Fi Fallback e SSH
+### 4.3. Diagnóstico de Lentidão no `tvbox.local` (mDNS / Avahi), Wi-Fi Fallback e SSH
 Para garantir que `http://tvbox.local` responda em milissegundos no PC e no celular tanto no cabo quanto no Wi-Fi, sem conflito com redes Docker ou atraso de IPv6:
 * O `avahi-daemon` deve estar restrito às interfaces físicas (`allow-interfaces=end0,wlan0`) e apenas IPv4 (`use-ipv6=no`) em `/etc/avahi/avahi-daemon.conf`.
 * **Não** ative `MulticastDNS=yes` no `systemd-resolved` simultaneamente com o `avahi-daemon` (evita disputa na porta UDP 5353).

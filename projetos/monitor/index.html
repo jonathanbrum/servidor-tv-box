@@ -1099,8 +1099,14 @@
     });
 
     poll();
-    setInterval(poll, 1500);
-    setInterval(pollProcesses, 4000);
+    setInterval(() => { if (!document.hidden) poll(); }, 2000);
+    setInterval(() => { if (!document.hidden) pollProcesses(); }, 10000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        poll();
+        if (activeTab === "proc") pollProcesses();
+      }
+    });
   </script>
 </body>
 </html>

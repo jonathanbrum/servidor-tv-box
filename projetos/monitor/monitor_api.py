@@ -607,60 +607,68 @@ class SystemCollector:
 
     def collect_processes(self):
         now = time.time()
-        if self._proc_cache and (now - self._proc_cache_at) < 3.0:
+        if self._proc_cache and (now - self._proc_cache_at) < 10.0:
             return self._proc_cache
 
-        containers = []
-        try:
-            out = subprocess.check_output(
-                ["docker", "stats", "--no-stream", "--format", "{{json .}}"],
-                text=True,
-                timeout=6,
-            )
-            for line in out.splitlines():
-                if not line.strip():
-                    continue
-                item = json.loads(line)
-                containers.append(
-                    {
-                        "name": item.get("Name", ""),
-                        "cpu": item.get("CPUPerc", "0%"),
-                        "memUsage": item.get("MemUsage", ""),
-                        "memPerc": item.get("MemPerc", "0%"),
-                        "netIO": item.get("NetIO", ""),
-                        "pids": item.get("PIDs", "0"),
-                    }
-                )
-        except Exception:
-            pass
+        if not hasattr(self, "_proc_lock"):
+            self._proc_lock = threading.Lock()
 
-        processes = []
-        try:
-            out = subprocess.check_output(
-                ["ps", "-eo", "pid,comm,%cpu,%mem,rss", "--sort=-rss"],
-                text=True,
-                timeout=3,
-            )
-            for line in out.splitlines()[1:18]:
-                cols = line.split()
-                if len(cols) < 5:
-                    continue
-                processes.append(
-                    {
-                        "pid": int(cols[0]),
-                        "name": cols[1],
-                        "cpuPerc": float(cols[2]),
-                        "memPerc": float(cols[3]),
-                        "rssBytes": int(cols[4]) * 1024,
-                    }
-                )
-        except Exception:
-            pass
+        with self._proc_lock:
+            now = time.time()
+            if self._proc_cache and (now - self._proc_cache_at) < 10.0:
+                return self._proc_cache
 
-        result = {"containers": containers, "processes": processes, "timestamp": int(now)}
-        self._proc_cache = result
-        self._proc_cache_at = now
-        return result
+            containers = []
+            try:
+                out = subprocess.check_output(
+                    ["docker", "stats", "--no-stream", "--format", "{{json .}}"],
+                    text=True,
+                    timeout=8,
+                )
+                for line in out.splitlines():
+                    if not line.strip():
+                        continue
+                    item = json.loads(line)
+                    containers.append(
+                        {
+                            "name": item.get("Name", ""),
+                            "cpu": item.get("CPUPerc", "0%"),
+                            "memUsage": item.get("MemUsage", ""),
+                            "memPerc": item.get("MemPerc", "0%"),
+                            "netIO": item.get("NetIO", ""),
+                            "pids": item.get("PIDs", "0"),
+                        }
+                    )
+            except Exception:
+                pass
+
+            processes = []
+            try:
+                out = subprocess.check_output(
+                    ["ps", "-eo", "pid,comm,%cpu,%mem,rss", "--sort=-rss"],
+                    text=True,
+                    timeout=3,
+                )
+                for line in out.splitlines()[1:18]:
+                    cols = line.split()
+                    if len(cols) < 5:
+                        continue
+                    processes.append(
+                        {
+                            "pid": int(cols[0]),
+                            "name": cols[1],
+                            "cpuPerc": float(cols[2]),
+                            "memPerc": float(cols[3]),
+                            "rssBytes": int(cols[4]) * 1024,
+                        }
+                    )
+            except Exception:
+                pass
+
+            result = {"containers": containers, "processes": processes, "timestamp": int(now)}
+            self._proc_cache = result
+            self._proc_cache_at = now
+            return result
 
 
 collector = SystemCollector()

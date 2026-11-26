@@ -11,7 +11,7 @@
   * **Memória:** Separação real entre **RAM (`978 MiB`)**, **ZRAM (`489 MiB`)** e **Swapfile (`2 GiB`)**.
   * **Discos:** Uso do MicroSD principal (`/`) e do HD Externo removível (quando montado).
   * **Rede (`end0`):** Download/Upload em tempo real.
-  * **Containers & Processos:** Tabela com `docker stats --no-stream` e Top processos Linux (`ps`).
+  * **Containers & Processos:** Tabela com `docker stats --no-stream` (com cache de `10s` + trava contra concorrência no backend e pausa automática quando a aba do navegador está em segundo plano, evitando sobrecarga contínua no `dockerd`) e Top processos Linux (`ps`).
   * **⚡ Tomadinha Tuya:** Leitura dos *Data Points* `cur_power` (W), `cur_voltage` (V), `cur_current` (mA), `add_ele` (kWh) e estimativa de gasto mensal em R\$.
   * **❄️ Resfriamento Automático (Termostato):** Controle inteligente de uma **segunda tomada Tuya** dedicada ao cooler/ventoinha, mantendo-a em *standby* silencioso abaixo da temperatura-alvo e ligando automaticamente ao ultrapassar o limite configurado.
 

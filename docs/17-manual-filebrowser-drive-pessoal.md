@@ -114,6 +114,10 @@ Se preferir usar o terminal, o comando `amigo-drive` já está instalado globalm
 
 ## 🛠️ 6. Solução de Problemas Comuns
 
+### Alto consumo contínuo de CPU no `dockerd` / `containerd` (Healthcheck de 5s)
+* **Causa:** A imagem oficial `filebrowser/filebrowser:latest` vem com um `HEALTHCHECK` embutido que executa `/healthcheck.sh` a cada **5 segundos** (`Interval: 5s`). Em placas ARM64 de 1 GB de RAM, esse `exec` constante gera picos contínuos de CPU e I/O no `dockerd` e no `containerd` e dispara eventos no CasaOS 24h por dia.
+* **Solução Permanente Aplicada:** Adicionado `healthcheck: { disable: true }` no arquivo `/var/lib/casaos/apps/filebrowser/docker-compose.yml` e recriado o container com `docker compose up -d` (mantendo `restart: unless-stopped`).
+
 ### Aviso `"You have been logged out due to inactivity."` logo após entrar
 * **Causa:** O File Browser gera tokens de sessão (JWT) com validade baseada no relógio do servidor. Como a TV Box (`X96Q`) não possui bateria física de relógio (RTC), se o sistema ficar sem sincronia NTP (por exemplo, ao operar no Wi-Fi `wlan0` enquanto o `systemd-networkd` enxerga o cabo `end0` como `offline`), a data do servidor fica atrasada em relação ao seu PC/celular e o navegador derruba a sessão imediatamente.
 * **Solução Permanente Aplicada:** O serviço padrão `systemd-timesyncd` foi substituído pelo **`chrony`**, que sincroniza o relógio via NTP por qualquer interface ativa (cabo ou Wi-Fi) sem depender do estado online do `systemd-networkd`.
