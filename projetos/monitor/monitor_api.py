@@ -74,6 +74,10 @@ def save_tuya_config(new_fields):
         if key in new_fields and new_fields[key] is not None:
             current[key] = caster(new_fields[key])
 
+    if not str(current.get("deviceId", "")).strip():
+        current["deviceId"] = ""
+        current["deviceName"] = "Tomadinha"
+
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -1149,7 +1153,7 @@ class MonitorHandler(BaseHTTPRequestHandler):
 
             if path == "/api/monitor/shutdown/hook":
                 cfg = load_tuya_config()
-                if not cfg.get("autoCutOnPoweroff", True):
+                if not cfg.get("autoCutOnPoweroff", True) or not str(cfg.get("deviceId", "")).strip():
                     self._send_json(200, {"ok": True, "armed": False})
                     return
                 delay_sec = max(30, min(600, int(cfg.get("delayAfterShutdownSec", 90))))

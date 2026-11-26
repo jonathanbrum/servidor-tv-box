@@ -398,7 +398,7 @@
     function updatePowerDynamicFields(tuya, sd) {
       const maxW = Math.max(20, ...hist.power);
       const statusHtml = !tuya.configured
-        ? `<span class="pill-off">Não configurada (/etc/tvbox-monitor/tuya.json)</span>`
+        ? `<span style="color:var(--muted);font-weight:600;">● Desvinculada (nenhuma tomada selecionada)</span>`
         : tuya.online
           ? (tuya.isOn ? `<span class="pill-on">● Ligada</span>` : `<span class="pill-off">● Desligada</span>`)
           : `<span class="pill-off">Offline (${tuya.error || "erro"})</span>`;
@@ -581,10 +581,12 @@
         }
         renderedPowerView = true;
         const deviceOptions = (cachedTuyaDevices && cachedTuyaDevices.length)
-          ? cachedTuyaDevices.map(d =>
+          ? `<option value="" ${!tuya.deviceId ? "selected" : ""}>-- Nenhuma (Desvincular Tomada Principal) --</option>` + cachedTuyaDevices.map(d =>
               `<option value="${d.id}" data-name="${d.name}" ${d.id === tuya.deviceId ? "selected" : ""}>${d.name} (${d.online ? "Online" : "Offline"}${d.hasWattmeter ? ` · ${d.powerW} W` : " · sem wattímetro"})</option>`
             ).join("")
-          : `<option value="${tuya.deviceId || ""}" data-name="${tuya.deviceName || "Tomadinha"}" selected>${tuya.deviceName || "Tomadinha"} (${tuya.deviceId || "atual"})</option>`;
+          : (tuya.deviceId
+              ? `<option value="">-- Nenhuma (Desvincular Tomada Principal) --</option><option value="${tuya.deviceId}" data-name="${tuya.deviceName || "Tomadinha"}" selected>${tuya.deviceName || "Tomadinha"} (${tuya.deviceId})</option>`
+              : `<option value="" selected>-- Nenhuma (Desvincular Tomada Principal) --</option>`);
 
         pane.innerHTML = `
           <div class="detail-header">
@@ -671,6 +673,7 @@
               </div>
               <div class="row">
                 <button class="btn btn-primary" onclick="saveTuyaConfig()">💾 Salvar Configurações no Servidor</button>
+                <button class="btn btn-warn" onclick="unlinkMainPlug()">🔓 Desvincular Tomada</button>
                 <span id="cfg-msg" style="font-size:12px;color:var(--accent)"></span>
               </div>
             </div>
@@ -799,7 +802,7 @@
         cachedTuyaDevices = json.devices || [];
         const sel = document.getElementById("cfg-device");
         if (sel && cachedTuyaDevices.length) {
-          sel.innerHTML = cachedTuyaDevices.map(d =>
+          sel.innerHTML = `<option value="" ${!json.currentDeviceId ? "selected" : ""}>-- Nenhuma (Desvincular Tomada Principal) --</option>` + cachedTuyaDevices.map(d =>
             `<option value="${d.id}" data-name="${d.name}" ${d.id === json.currentDeviceId ? "selected" : ""}>${d.name} (${d.online ? "Online" : "Offline"}${d.hasWattmeter ? ` · ${d.powerW} W` : " · sem wattímetro"})</option>`
           ).join("");
         }
@@ -807,6 +810,14 @@
       } catch (e) {
         if (msg) msg.textContent = "Erro de rede ao consultar Tuya.";
       }
+    }
+
+    async function unlinkMainPlug() {
+      const sel = document.getElementById("cfg-device");
+      if (sel) sel.value = "";
+      await saveTuyaConfig();
+      const msgAfter = document.getElementById("cfg-msg");
+      if (msgAfter) msgAfter.textContent = "✅ Tomada principal desvinculada! Agora ela está livre para usar no Cooler ou em outro local.";
     }
 
     async function saveTuyaConfig() {
@@ -1017,10 +1028,10 @@
         document.getElementById("sub-mem").textContent = `${fmtBytes(sys.memory.ramUsed)} / ${fmtBytes(sys.memory.ramTotal)}`;
         document.getElementById("sub-disk").textContent = `${sys.disks[0]?.percent ?? 0}% (${sys.disks.length} unid.)`;
         document.getElementById("sub-net").textContent = `↓ ${fmtRate(sys.network.rxBps)}`;
-        document.getElementById("nav-power-title").textContent = `⚡ ${tuya.deviceName || "Tomadinha"}`;
+        document.getElementById("nav-power-title").textContent = `⚡ ${tuya.configured ? (tuya.deviceName || "Tomadinha") : "Tomadinha"}`;
         document.getElementById("sub-power").textContent = tuya.configured
           ? `${tuya.powerW ?? 0} W · ${tuya.voltageV ?? 0} V`
-          : "Não configurada";
+          : "Desvinculada";
         document.getElementById("sub-cooling").textContent = !cooling.configured
           ? `${sys.cpu.tempC}°C · Configurar`
           : cooling.isOn
