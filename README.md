@@ -20,6 +20,7 @@ Bem-vindo ao painel de documentação do seu servidor pessoal! Aqui o foco é **
 | **Calibrar e configurar ações do Controle Remoto** | **Central IR Web** (`:1886`) | [👉 Abrir Manual do Controle](docs/15-calibracao-e-acoes-do-controle-remoto.md) |
 | **Monitorar Câmeras CFTV (Stream WebSocket, Modo TV e IA)** | **CFTV Dashboard** (`:3333`) | [👉 Abrir Manual do CFTV](docs/18-projeto-cftv-dashboard-cameras-locais.md) |
 | **Ver CPU, RAM/ZRAM, Containers, Energia (Watts) e Agendar Desligamento** | **TV Box Monitor** (`:1888`) | [👉 Abrir Manual do Monitor](docs/20-projeto-monitor-gerenciador-tarefas.md) |
+| **Controlar tomadas e dispositivos IoT 100% local (sem nuvem Tuya)** | **Central IoT** (`:1889`) | [👉 Abrir Manual da Central IoT](docs/21-projeto-central-iot-gateway-local.md) |
 | **Deixar 10, 20 ou 30 projetinhos ON ao mesmo tempo** | **Arquitetura Multi-Projetos** | [👉 Ver Regras de Ouro de RAM](docs/07-deploy-visual-estilo-vercel.md) |
 
 ---

@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -164,7 +165,7 @@ def save_cooling_config(new_fields):
 
 
 class TuyaRestClient:
-    """Cliente leve da Tuya Cloud API v1.0 usando apenas stdlib Python."""
+    """Cliente leve: prioriza a Central IoT local (:1889) com fallback para Tuya Cloud API v1.0."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -172,6 +173,22 @@ class TuyaRestClient:
         self._token_expires = 0.0
         self._cached_status = None
         self._cached_at = 0.0
+        self._iot_hub_url = os.environ.get("IOT_HUB_URL", "http://127.0.0.1:1889").rstrip("/")
+
+    def _iot_hub_req(self, method, path, body=None, timeout=5.0):
+        """Consulta a Central IoT local (http://127.0.0.1:1889)."""
+        if not self._iot_hub_url:
+            return None
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        req = urllib.request.Request(
+            self._iot_hub_url + path,
+            data=data,
+            headers=headers,
+            method=method.upper(),
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
     def _sign_headers(self, cfg, method, path, body_str="", token=""):
         access_id = str(cfg.get("accessId", "")).strip()
@@ -249,7 +266,7 @@ class TuyaRestClient:
         cfg = load_tuya_config()
         meta = self._config_meta(cfg)
         device_id = str(cfg.get("deviceId", "")).strip()
-        if not cfg.get("enabled") or not device_id or not cfg.get("accessId"):
+        if not cfg.get("enabled") or not device_id:
             return {
                 "configured": False,
                 "deviceName": cfg.get("deviceName", "Tomadinha"),
@@ -259,6 +276,56 @@ class TuyaRestClient:
         now = time.time()
         if not force and self._cached_status and (now - self._cached_at) < 5.0:
             return {**self._cached_status, **meta}
+
+        # 1) Tenta primeiro via Central IoT local (100% LAN, nunca expira)
+        try:
+            q = "?force=1" if force else ""
+            hub_res = self._iot_hub_req("GET", f"/api/devices/{device_id}/status{q}")
+            st = (hub_res or {}).get("status") or {}
+            if st.get("online"):
+                power_w = round(float(st.get("powerW", 0.0)), 1)
+                voltage_v = round(float(st.get("voltageV", 0.0)), 1)
+                current_ma = int(st.get("currentMa", 0))
+                kwh_total = round(float(st.get("kwhTotal", 0.0)), 2)
+                kwh_price = meta["kwhPrice"]
+                monthly_est_kwh = round((power_w * 24 * 30) / 1000.0, 2)
+                monthly_est_brl = round(monthly_est_kwh * kwh_price, 2)
+                data = {
+                    "configured": True,
+                    "online": True,
+                    "source": "iot-hub-local",
+                    "deviceId": device_id,
+                    "deviceName": cfg.get("deviceName", "Tomadinha"),
+                    "isOn": bool(st.get("isOn", False)),
+                    "hasWattmeter": bool(st.get("hasWattmeter", False)),
+                    "powerW": power_w,
+                    "voltageV": voltage_v,
+                    "currentMa": current_ma,
+                    "kwhTotal": kwh_total,
+                    "countdownSec": int(st.get("countdownSec", 0)),
+                    "relayStatus": "last",
+                    "fault": 0,
+                    "monthlyEstKwh": monthly_est_kwh,
+                    "monthlyEstBrl": monthly_est_brl,
+                    "updatedAt": int(now),
+                    **meta,
+                }
+                self._cached_status = data
+                self._cached_at = now
+                return data
+        except Exception:
+            pass
+
+        # 2) Fallback: Tuya Cloud API
+        if not cfg.get("accessId"):
+            return {
+                "configured": True,
+                "online": False,
+                "deviceId": device_id,
+                "deviceName": cfg.get("deviceName", "Tomadinha"),
+                "error": "Dispositivo offline na Central IoT local",
+                **meta,
+            }
 
         try:
             res = self.request("GET", f"/v1.0/devices/{device_id}/status")
@@ -276,6 +343,7 @@ class TuyaRestClient:
             data = {
                 "configured": True,
                 "online": True,
+                "source": "tuya-cloud",
                 "deviceId": device_id,
                 "deviceName": cfg.get("deviceName", "Tomadinha"),
                 "isOn": bool(dps.get("switch_1", dps.get("switch", False))),
@@ -306,6 +374,32 @@ class TuyaRestClient:
             }
 
     def list_home_devices(self):
+        # 1) Tenta primeiro via Central IoT local
+        try:
+            hub_res = self._iot_hub_req("GET", "/api/devices")
+            hub_devs = (hub_res or {}).get("devices") or []
+            if hub_devs:
+                out = []
+                for d in hub_devs:
+                    st = d.get("status") or {}
+                    has_watt = bool(st.get("hasWattmeter", False))
+                    out.append(
+                        {
+                            "id": d.get("id", ""),
+                            "name": d.get("name", ""),
+                            "category": (d.get("config") or {}).get("category", d.get("driver", "")),
+                            "online": bool(st.get("online", False)),
+                            "isOn": bool(st.get("isOn", False)),
+                            "switchCode": "switch_1",
+                            "hasWattmeter": has_watt,
+                            "powerW": st.get("powerW") if has_watt else None,
+                            "voltageV": st.get("voltageV") if has_watt else None,
+                        }
+                    )
+                return out
+        except Exception:
+            pass
+
         cfg = load_tuya_config()
         home_id = str(cfg.get("homeId", "305545691") or "305545691").strip()
         res = self.request("GET", f"/v1.0/homes/{home_id}/devices")
@@ -343,10 +437,26 @@ class TuyaRestClient:
         self._cached_at = 0.0
 
     def get_device_switch_status(self, device_id):
-        """Consulta estado (online, isOn, switchCode, powerW) de um dispositivo Tuya específico."""
+        """Consulta estado (online, isOn, switchCode, powerW) priorizando a Central IoT local."""
         device_id = str(device_id or "").strip()
         if not device_id:
             raise RuntimeError("deviceId não configurado")
+
+        try:
+            hub_res = self._iot_hub_req("GET", f"/api/devices/{device_id}/status")
+            st = (hub_res or {}).get("status") or {}
+            if st.get("online"):
+                has_watt = bool(st.get("hasWattmeter", False))
+                return {
+                    "online": True,
+                    "isOn": bool(st.get("isOn", False)),
+                    "switchCode": "switch_1",
+                    "hasWattmeter": has_watt,
+                    "powerW": st.get("powerW") if has_watt else None,
+                }
+        except Exception:
+            pass
+
         res = self.request("GET", f"/v1.0/devices/{device_id}/status")
         if not res.get("success"):
             raise RuntimeError(res.get("msg") or "Falha ao consultar dispositivo Tuya")
@@ -372,6 +482,21 @@ class TuyaRestClient:
         target_id = str(device_id or cfg.get("deviceId", "")).strip()
         if not target_id:
             raise RuntimeError("deviceId não configurado")
+
+        # 1) Tenta primeiro via Central IoT local
+        try:
+            hub_res = self._iot_hub_req(
+                "POST",
+                f"/api/devices/{target_id}/set",
+                body={"commands": commands},
+            )
+            if hub_res and hub_res.get("ok"):
+                if not device_id or target_id == str(cfg.get("deviceId", "")).strip():
+                    self._cached_at = 0.0
+                return {"success": True, "source": "iot-hub-local", "result": hub_res}
+        except Exception:
+            pass
+
         res = self.request(
             "POST",
             f"/v1.0/devices/{target_id}/commands",
@@ -997,6 +1122,274 @@ def get_usb_disk_status():
     }
 
 
+# ============================================================================
+# Wake-on-LAN (WoL) Manager — Senha Fixa, Sonda Online (Ping/ARP/TCP) & Magic Packet
+# ============================================================================
+
+WOL_CONFIG_CANDIDATES = [
+    os.environ.get("WOL_CONFIG_PATH", ""),
+    "/etc/tvbox-monitor/wol.json",
+    os.path.join(BASE_DIR, "wol-config.json"),
+]
+
+DEFAULT_WOL_PIN = "0000000"
+
+DEFAULT_WOL_DEVICES = [
+    {
+        "id": "main_pc",
+        "name": "Meu PC Principal",
+        "mac": "00:11:22:33:44:55",
+        "ip": "192.168.1.200",
+        "broadcast": "192.168.1.255",
+        "port": 9,
+        "icon": "🖥️",
+        "notes": "Placa Ethernet Gigabit — Wake-on-LAN",
+    }
+]
+
+
+def normalize_mac(mac_str):
+    """Normaliza MAC para formato AA:BB:CC:DD:EE:FF e valida 12 hex digits."""
+    clean = re.sub(r"[^0-9A-Fa-f]", "", str(mac_str or "")).upper()
+    if len(clean) != 12:
+        raise ValueError(f"MAC Address inválido: {mac_str}")
+    return ":".join(clean[i : i + 2] for i in range(0, 12, 2))
+
+
+def get_active_wol_config_path():
+    for path in WOL_CONFIG_CANDIDATES:
+        if path and os.path.isfile(path):
+            return path
+    if os.path.isdir("/etc/tvbox-monitor"):
+        return "/etc/tvbox-monitor/wol.json"
+    return os.path.join(BASE_DIR, "wol-config.json")
+
+
+def _hash_wol_pin(pin_str):
+    return hashlib.sha256(("tvbox_wol_salt::" + str(pin_str).strip()).encode("utf-8")).hexdigest()
+
+
+def load_wol_config():
+    for path in WOL_CONFIG_CANDIDATES:
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    if "pinHash" not in data:
+                        data["pinHash"] = _hash_wol_pin(data.get("pin", DEFAULT_WOL_PIN))
+                    if not isinstance(data.get("devices"), list):
+                        data["devices"] = list(DEFAULT_WOL_DEVICES)
+                    return data
+            except Exception as exc:
+                print(f"[WoL] Falha ao ler {path}: {exc}")
+    cfg = {
+        "pinHash": _hash_wol_pin(DEFAULT_WOL_PIN),
+        "devices": list(DEFAULT_WOL_DEVICES),
+    }
+    save_wol_config(cfg)
+    return cfg
+
+
+def save_wol_config(cfg):
+    path = get_active_wol_config_path()
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    to_save = {
+        "pinHash": cfg.get("pinHash", _hash_wol_pin(DEFAULT_WOL_PIN)),
+        "devices": cfg.get("devices", list(DEFAULT_WOL_DEVICES)),
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(to_save, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+    return to_save
+
+
+def verify_wol_pin(pin_candidate):
+    if not pin_candidate:
+        return False
+    cfg = load_wol_config()
+    expected = cfg.get("pinHash", _hash_wol_pin(DEFAULT_WOL_PIN))
+    actual = _hash_wol_pin(str(pin_candidate).strip())
+    return hmac.compare_digest(expected, actual)
+
+
+def read_arp_neighbors():
+    """Lê a tabela ARP/neighbors do Linux (ignora docker/br e deduplica por IP/MAC priorizando REACHABLE e cabo)."""
+    state_rank = {
+        "REACHABLE": 4,
+        "DELAY": 3,
+        "PROBE": 2,
+        "STALE": 1,
+    }
+    by_key = {}
+    try:
+        out = subprocess.check_output(["ip", "-4", "neigh", "show"], text=True, timeout=2)
+        for line in out.splitlines():
+            parts = line.strip().split()
+            if not parts:
+                continue
+            ip = parts[0]
+            dev = ""
+            mac = ""
+            state = parts[-1] if parts else ""
+            for i, p in enumerate(parts):
+                if p == "dev" and i + 1 < len(parts):
+                    dev = parts[i + 1]
+                elif p == "lladdr" and i + 1 < len(parts):
+                    mac = parts[i + 1].upper()
+            if dev.startswith("docker") or dev.startswith("br-") or dev.startswith("veth"):
+                continue
+            if mac:
+                try:
+                    mac = normalize_mac(mac)
+                except Exception:
+                    pass
+                entry = {"ip": ip, "dev": dev, "mac": mac, "state": state}
+                key = (ip, mac)
+                existing = by_key.get(key)
+                if not existing:
+                    by_key[key] = entry
+                else:
+                    # Prefere estado melhor (REACHABLE > DELAY > PROBE > STALE) e, no empate, cabo (end0/eth0) sobre wlan0
+                    new_score = (state_rank.get(state, 0), 1 if not dev.startswith("wlan") else 0)
+                    old_score = (state_rank.get(existing["state"], 0), 1 if not existing["dev"].startswith("wlan") else 0)
+                    if new_score > old_score:
+                        by_key[key] = entry
+    except Exception:
+        pass
+
+    def _ip_sort_key(item):
+        try:
+            return tuple(int(x) for x in item["ip"].split("."))
+        except Exception:
+            return (999, 999, 999, 999)
+
+    return sorted(by_key.values(), key=_ip_sort_key)
+
+
+def probe_host_online(ip, mac=""):
+    norm_mac = ""
+    if mac:
+        try:
+            norm_mac = normalize_mac(mac)
+        except Exception:
+            norm_mac = ""
+
+    neighbors = read_arp_neighbors()
+    target_ip = str(ip or "").strip()
+
+    if norm_mac:
+        for n in neighbors:
+            if n["mac"] == norm_mac and n["state"] in ("REACHABLE", "DELAY", "PROBE"):
+                if not target_ip:
+                    target_ip = n["ip"]
+
+    latency_ms = None
+    method = None
+    online = False
+
+    if target_ip:
+        try:
+            t0 = time.time()
+            res = subprocess.run(
+                ["ping", "-c", "1", "-W", "1", target_ip],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.3,
+            )
+            if res.returncode == 0:
+                online = True
+                method = "ICMP Ping"
+                m = re.search(r"time[=<]([\d\.]+)\s*ms", res.stdout)
+                latency_ms = round(float(m.group(1)), 2) if m else round((time.time() - t0) * 1000, 1)
+        except Exception:
+            pass
+
+        if not online:
+            for port in (445, 135, 3389):
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(0.25)
+                try:
+                    t0 = time.time()
+                    code = s.connect_ex((target_ip, port))
+                    if code in (0, 111):
+                        online = True
+                        method = f"TCP :{port}"
+                        latency_ms = round((time.time() - t0) * 1000, 1)
+                        break
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+
+    neighbors = read_arp_neighbors()
+    detected_ip = target_ip
+    arp_state = "OFFLINE"
+
+    for n in neighbors:
+        match_ip = target_ip and n["ip"] == target_ip
+        match_mac = norm_mac and n["mac"] == norm_mac
+        if match_ip or match_mac:
+            arp_state = n["state"]
+            if match_mac and n["ip"]:
+                detected_ip = n["ip"]
+            if n["state"] == "REACHABLE" and not online:
+                online = True
+                method = "ARP Reachable"
+            break
+
+    return {
+        "online": online,
+        "ip": detected_ip,
+        "mac": norm_mac,
+        "method": method or ("ARP " + arp_state if online else "Sem resposta"),
+        "latencyMs": latency_ms,
+        "arpState": arp_state,
+        "checkedAt": int(time.time()),
+    }
+
+
+def send_magic_packet(mac_address, broadcast_ip="255.255.255.255", port=9):
+    norm_mac = normalize_mac(mac_address)
+    mac_bytes = bytes.fromhex(norm_mac.replace(":", ""))
+    magic = b"\xff" * 6 + mac_bytes * 16
+
+    targets = {("255.255.255.255", int(port or 9)), ("192.168.1.255", int(port or 9))}
+    if broadcast_ip:
+        targets.add((str(broadcast_ip).strip(), int(port or 9)))
+    targets.add(("192.168.1.255", 7))
+
+    sent_to = []
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for host, p in targets:
+            try:
+                sock.sendto(magic, (host, p))
+                sent_to.append(f"{host}:{p}")
+            except Exception:
+                pass
+    finally:
+        sock.close()
+
+    return {
+        "mac": norm_mac,
+        "packetBytes": len(magic),
+        "targets": sorted(sent_to),
+        "sentAt": int(time.time()),
+    }
+
+
 class MonitorHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -1007,7 +1400,7 @@ class MonitorHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Wol-Pin")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -1089,6 +1482,33 @@ class MonitorHandler(BaseHTTPRequestHandler):
 
         if path == "/api/monitor/usb":
             self._send_json(200, {"ok": True, "usb": get_usb_disk_status()})
+            return
+
+        if path == "/api/monitor/wol/status":
+            qs = parse_qs(parsed.query)
+            pin = self.headers.get("X-Wol-Pin", "") or qs.get("pin", [""])[0]
+            if not verify_wol_pin(pin):
+                self._send_json(401, {"ok": False, "locked": True, "error": "Senha incorreta ou ausente."})
+                return
+            cfg = load_wol_config()
+            devices_out = []
+            for dev in cfg.get("devices", []):
+                probe = probe_host_online(dev.get("ip", ""), dev.get("mac", ""))
+                item = dict(dev)
+                item["status"] = probe
+                if probe.get("ip") and probe["ip"] != item.get("ip"):
+                    item["detectedIp"] = probe["ip"]
+                devices_out.append(item)
+            self._send_json(200, {"ok": True, "devices": devices_out})
+            return
+
+        if path == "/api/monitor/wol/scan":
+            qs = parse_qs(parsed.query)
+            pin = self.headers.get("X-Wol-Pin", "") or qs.get("pin", [""])[0]
+            if not verify_wol_pin(pin):
+                self._send_json(401, {"ok": False, "locked": True, "error": "Senha incorreta ou ausente."})
+                return
+            self._send_json(200, {"ok": True, "neighbors": read_arp_neighbors()})
             return
 
         self._send_json(404, {"ok": False, "error": "Rota não encontrada"})
@@ -1203,6 +1623,100 @@ class MonitorHandler(BaseHTTPRequestHandler):
             if path == "/api/monitor/shutdown/cancel":
                 res = scheduler.cancel()
                 self._send_json(200, {"ok": True, "shutdown": res})
+                return
+
+            if path == "/api/monitor/wol/auth":
+                pin = str(body.get("pin", "") or self.headers.get("X-Wol-Pin", "")).strip()
+                if not verify_wol_pin(pin):
+                    self._send_json(401, {"ok": False, "locked": True, "error": "Senha incorreta!"})
+                    return
+                self._send_json(200, {"ok": True, "authenticated": True})
+                return
+
+            if path == "/api/monitor/wol/wake":
+                pin = str(body.get("pin", "") or self.headers.get("X-Wol-Pin", "")).strip()
+                if not verify_wol_pin(pin):
+                    self._send_json(401, {"ok": False, "locked": True, "error": "Senha incorreta!"})
+                    return
+                cfg = load_wol_config()
+                dev_id = str(body.get("id", "")).strip()
+                mac = str(body.get("mac", "")).strip()
+                broadcast = str(body.get("broadcast", "192.168.1.255")).strip()
+                port = int(body.get("port", 9) or 9)
+                target_dev = None
+                for d in cfg.get("devices", []):
+                    if (dev_id and d.get("id") == dev_id) or (mac and d.get("mac", "").upper() == mac.upper()):
+                        target_dev = d
+                        break
+                if target_dev:
+                    mac = target_dev.get("mac", mac)
+                    broadcast = target_dev.get("broadcast", broadcast) or "192.168.1.255"
+                    port = int(target_dev.get("port", port) or 9)
+                if not mac:
+                    self._send_json(400, {"ok": False, "error": "MAC Address não informado."})
+                    return
+                res = send_magic_packet(mac, broadcast_ip=broadcast, port=port)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "message": f"Magic Packet Wake-on-LAN enviado para {res['mac']}!",
+                        "wake": res,
+                    },
+                )
+                return
+
+            if path == "/api/monitor/wol/devices":
+                pin = str(body.get("pin", "") or self.headers.get("X-Wol-Pin", "")).strip()
+                if not verify_wol_pin(pin):
+                    self._send_json(401, {"ok": False, "locked": True, "error": "Senha incorreta!"})
+                    return
+                cfg = load_wol_config()
+                action = str(body.get("action", "save")).strip()
+                devices = list(cfg.get("devices", []))
+                if action == "delete":
+                    del_id = str(body.get("id", "")).strip()
+                    devices = [d for d in devices if d.get("id") != del_id]
+                else:
+                    dev = body.get("device") or {}
+                    norm_mac = normalize_mac(dev.get("mac", ""))
+                    dev_id = str(dev.get("id") or f"pc_{int(time.time())}").strip()
+                    new_item = {
+                        "id": dev_id,
+                        "name": str(dev.get("name") or "Meu PC").strip(),
+                        "mac": norm_mac,
+                        "ip": str(dev.get("ip") or "").strip(),
+                        "broadcast": str(dev.get("broadcast") or "192.168.1.255").strip(),
+                        "port": int(dev.get("port") or 9),
+                        "icon": str(dev.get("icon") or "🖥️").strip(),
+                        "notes": str(dev.get("notes") or "").strip(),
+                    }
+                    replaced = False
+                    for idx, existing in enumerate(devices):
+                        if existing.get("id") == dev_id:
+                            devices[idx] = new_item
+                            replaced = True
+                            break
+                    if not replaced:
+                        devices.append(new_item)
+                cfg["devices"] = devices
+                save_wol_config(cfg)
+                self._send_json(200, {"ok": True, "devices": devices})
+                return
+
+            if path == "/api/monitor/wol/pin":
+                pin = str(body.get("pin", "") or self.headers.get("X-Wol-Pin", "")).strip()
+                new_pin = str(body.get("newPin", "")).strip()
+                if not verify_wol_pin(pin):
+                    self._send_json(401, {"ok": False, "locked": True, "error": "Senha atual incorreta!"})
+                    return
+                if len(new_pin) < 4:
+                    self._send_json(400, {"ok": False, "error": "A nova senha deve ter pelo menos 4 caracteres."})
+                    return
+                cfg = load_wol_config()
+                cfg["pinHash"] = _hash_wol_pin(new_pin)
+                save_wol_config(cfg)
+                self._send_json(200, {"ok": True, "message": "Senha atualizada com sucesso!"})
                 return
 
             self._send_json(404, {"ok": False, "error": "Rota não encontrada"})

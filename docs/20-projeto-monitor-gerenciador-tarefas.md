@@ -18,7 +18,7 @@
 ---
 
 ## 2. Central Tuya Configurável, Termostato do Cooler & Desligamento Seguro
-O painel explica e integra diretamente a **Tuya / Smart Life Cloud API** usando o hardware das tomadas:
+O painel integra nativamente a **[Central IoT (`:1889`)](21-projeto-central-iot-gateway-local.md)** como fonte primária **100% local na LAN** (sem depender da expiração do *IoT Core* na nuvem), mantendo *fallback* automático para a **Tuya / Smart Life Cloud API**:
 
 * **Seletor de Tomadas Tuya (`GET /api/monitor/tuya/devices`):** Lista os dispositivos da sua casa Tuya (`homeId`), mostrando status Online/Offline e leitura de Watts para escolher qual tomada monitorar e salvar em `/etc/tvbox-monitor/tuya.json` (`POST /api/monitor/tuya/config`).
 * **❄️ Modo Termostato / Resfriamento (`GET /api/monitor/cooling`, `POST /api/monitor/cooling/config`, `POST /api/monitor/cooling/power`):**

@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Central IoT — Gateway Local</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #131a26;
+      --card-2: #192334;
+      --border: #24324a;
+      --text: #e6edf7;
+      --muted: #8fa3bf;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 20px;
+    }
+    .container { max-width: 1120px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon {
+      width: 42px; height: 42px; border-radius: 12px;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      display: grid; place-items: center; font-size: 22px;
+    }
+    .brand h1 { font-size: 1.35rem; font-weight: 700; }
+    .brand p { font-size: 0.82rem; color: var(--muted); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { border-color: var(--accent); background: #1e2c42; }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.primary:hover { background: #0369a1; }
+    button.danger { border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    button.danger:hover { background: rgba(239, 68, 68, 0.15); border-color: var(--red); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .tabs { display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+    .tab {
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      padding: 7px 14px; border-radius: 8px; font-weight: 600;
+    }
+    .tab.active { background: var(--card-2); border-color: var(--border); color: var(--text); }
+
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 100;
+      background: #162133; border: 1px solid var(--accent); color: var(--text);
+      padding: 12px 16px; border-radius: 10px; font-size: 0.86rem;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5); display: none; max-width: 380px;
+    }
+    .toast.err { border-color: var(--red); color: #fecaca; }
+    .toast.ok { border-color: var(--green); color: #bbf7d0; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .dev-title { font-size: 1.05rem; font-weight: 700; }
+    .dev-meta { font-size: 0.78rem; color: var(--muted); margin-top: 2px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 0.7rem; padding: 2px 7px; border-radius: 999px;
+      background: var(--card-2); border: 1px solid var(--border); color: var(--muted);
+    }
+    .badge.local { color: #7dd3fc; border-color: rgba(56,189,248,0.4); }
+    .badge.wol { color: #c4b5fd; border-color: rgba(167,139,250,0.4); }
+    .badge.http { color: #fcd34d; border-color: rgba(245,158,11,0.4); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.off { background: var(--red); }
+
+    .power-btn {
+      width: 48px; height: 48px; border-radius: 12px; padding: 0;
+      display: grid; place-items: center; font-size: 20px; flex-shrink: 0;
+    }
+    .power-btn.is-on {
+      background: rgba(34, 197, 94, 0.16);
+      border-color: var(--green);
+      color: #4ade80;
+    }
+    .power-btn.is-off {
+      background: rgba(148, 163, 184, 0.1);
+      border-color: var(--border);
+      color: var(--muted);
+    }
+
+    .metrics {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      background: rgba(11, 15, 23, 0.55); padding: 10px; border-radius: 10px;
+      border: 1px solid rgba(36, 50, 74, 0.6);
+    }
+    .metric-label { font-size: 0.7rem; color: var(--muted); }
+    .metric-val { font-size: 1rem; font-weight: 700; margin-top: 2px; }
+
+    .err-box {
+      font-size: 0.78rem; color: #fca5a5;
+      background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35);
+      padding: 8px 10px; border-radius: 8px;
+    }
+
+    .card-footer {
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+      padding-top: 8px; border-top: 1px solid rgba(36, 50, 74, 0.6);
+    }
+    .card-footer .small-btn { padding: 5px 10px; font-size: 0.76rem; }
+
+    .empty {
+      background: var(--card); border: 1px dashed var(--border); border-radius: 14px;
+      padding: 36px; text-align: center; color: var(--muted);
+    }
+
+    .code-box {
+      background: #080c12; border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.82rem; color: #cbd5e1; overflow-x: auto; white-space: pre;
+      margin-top: 8px; margin-bottom: 14px;
+    }
+    .panel {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px;
+    }
+    .panel h2 { font-size: 1.05rem; margin-bottom: 8px; }
+    .panel p { font-size: 0.85rem; color: var(--muted); margin-bottom: 10px; }
+
+    dialog {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      border-radius: 14px; padding: 20px; width: min(500px, 94vw);
+      margin: auto;
+    }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
+    .form-grid { display: grid; gap: 12px; margin-top: 12px; }
+    .field label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 4px; }
+    .field input, .field select {
+      width: 100%; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 0.88rem;
+    }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="brand-icon">🏠</div>
+        <div>
+          <h1>Central IoT</h1>
+          <p id="subtitle">Gateway Local Genérico • Porta 1889 • 100% LAN</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button onclick="runDiscover()" id="btnDiscover">🔍 Descobrir na Rede</button>
+        <button onclick="runCloudSync()" id="btnSync">☁️ Importar Chaves Tuya</button>
+        <button class="primary" onclick="openModal()">➕ Novo Dispositivo</button>
+      </div>
+    </header>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="devices" onclick="switchTab('devices')">Dispositivos</button>
+      <button class="tab" data-tab="discovered" onclick="switchTab('discovered')">Descobertos na LAN (<span id="discCount">0</span>)</button>
+      <button class="tab" data-tab="api" onclick="switchTab('api')">API & Integrações</button>
+    </div>
+
+    <section id="tab-devices">
+      <div id="devicesGrid" class="grid"></div>
+    </section>
+
+    <section id="tab-discovered" style="display:none;">
+      <div class="panel">
+        <h2>Dispositivos ouvidos via broadcast local (UDP 6666/6667)</h2>
+        <p>A Central escuta sua rede automaticamente e mantém os IPs atualizados mesmo se o roteador mudar o DHCP.</p>
+        <div id="discoveredGrid" class="grid" style="margin-top:12px;"></div>
+      </div>
+    </section>
+
+    <section id="tab-api" style="display:none;">
+      <div class="panel">
+        <h2>API REST Genérica da Central IoT</h2>
+        <p>Use estes endpoints no <strong>TV Box Monitor</strong>, <strong>Node-RED</strong>, <strong>Controle Remoto IR</strong> ou atalhos do celular — sem depender da nuvem!</p>
+        <div class="code-box" id="apiDocs"></div>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="devModal">
+    <h2 id="modalTitle">Novo Dispositivo</h2>
+    <form id="devForm" class="form-grid" onsubmit="saveDevice(event)">
+      <div class="row-2">
+        <div class="field">
+          <label>ID único</label>
+          <input id="fId" required placeholder="ex.: tomada-servidor ou pc-mesa" />
+        </div>
+        <div class="field">
+          <label>Nome</label>
+          <input id="fName" required placeholder="ex.: Tomada TV Box" />
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label>Cômodo / Grupo</label>
+          <input id="fRoom" placeholder="Servidor" value="Geral" />
+        </div>
+        <div class="field">
+          <label>Driver</label>
+          <select id="fDriver" onchange="toggleDriverFields()">
+            <option value="tuya_local">Tuya Local (LAN)</option>
+            <option value="wol">Wake-on-LAN (Ligar PC)</option>
+            <option value="http">HTTP / Webhook (Shelly, Tasmota, etc.)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="fields-tuya_local" class="form-grid">
+        <div class="row-2">
+          <div class="field">
+            <label>IP na LAN</label>
+            <input id="fIp" placeholder="192.168.1.191" />
+          </div>
+          <div class="field">
+            <label>Versão do Protocolo</label>
+            <input id="fVersion" value="3.4" placeholder="3.3 / 3.4 / 3.5" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Local Key (16 caracteres — deixe *** para manter a atual)</label>
+          <input id="fLocalKey" placeholder="Cole a local_key ou use Importar Chaves Tuya" />
+        </div>
+      </div>
+
+      <div id="fields-wol" class="form-grid" style="display:none;">
+        <div class="row-2">
+          <div class="field">
+            <label>MAC Address</label>
+            <input id="fMac" placeholder="AA:BB:CC:DD:EE:FF" />
+          </div>
+          <div class="field">
+            <label>IP (opcional, para ping)</label>
+            <input id="fWolIp" placeholder="192.168.1.50" />
+          </div>
+        </div>
+      </div>
+
+      <div id="fields-http" class="form-grid" style="display:none;">
+        <div class="field">
+          <label>URL Ligar (onUrl)</label>
+          <input id="fOnUrl" placeholder="http://192.168.1.80/relay/0?turn=on" />
+        </div>
+        <div class="field">
+          <label>URL Desligar (offUrl)</label>
+          <input id="fOffUrl" placeholder="http://192.168.1.80/relay/0?turn=off" />
+        </div>
+        <div class="field">
+          <label>URL Status (opcional)</label>
+          <input id="fStatusUrl" placeholder="http://192.168.1.80/relay/0" />
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" onclick="document.getElementById('devModal').close()">Cancelar</button>
+        <button type="submit" class="primary">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let devices = [];
+    let discovered = [];
+    const origin = window.location.origin;
+
+    function toast(msg, kind = "") {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.className = "toast " + kind;
+      el.style.display = "block";
+      clearTimeout(el._t);
+      el._t = setTimeout(() => (el.style.display = "none"), 4200);
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+      ["devices", "discovered", "api"].forEach(t => {
+        document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
+      });
+    }
+
+    function toggleDriverFields() {
+      const drv = document.getElementById("fDriver").value;
+      ["tuya_local", "wol", "http"].forEach(d => {
+        document.getElementById("fields-" + d).style.display = d === drv ? "grid" : "none";
+      });
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Erro HTTP " + res.status);
+      return data;
+    }
+
+    async function loadAll(refresh = false) {
+      try {
+        const [dRes, discRes] = await Promise.all([
+          api("/api/devices" + (refresh ? "?refresh=1" : "")),
+          api("/api/discovered"),
+        ]);
+        devices = dRes.devices || [];
+        discovered = discRes.discovered || [];
+        document.getElementById("discCount").textContent = discovered.length;
+        renderDevices();
+        renderDiscovered();
+        renderApiDocs();
+      } catch (e) {
+        toast("Falha ao carregar: " + e.message, "err");
+      }
+    }
+
+    function driverBadge(drv) {
+      if (drv === "tuya_local") return '<span class="badge local">Tuya Local</span>';
+      if (drv === "wol") return '<span class="badge wol">Wake-on-LAN</span>';
+      return '<span class="badge http">HTTP</span>';
+    }
+
+    function renderDevices() {
+      const grid = document.getElementById("devicesGrid");
+      if (!devices.length) {
+        grid.innerHTML = `<div class="empty">Nenhum dispositivo cadastrado ainda.<br><br>Clique em <strong>🔍 Descobrir na Rede</strong> ou <strong>☁️ Importar Chaves Tuya</strong> para começar.</div>`;
+        return;
+      }
+      grid.innerHTML = devices.map(dev => {
+        const st = dev.status || {};
+        const cfg = dev.config || {};
+        const online = !!st.online;
+        const isOn = !!st.isOn;
+        const ipTxt = cfg.ip ? `${cfg.ip}${cfg.version ? " • v" + cfg.version : ""}` : (cfg.mac || "sem IP");
+
+        let bodyHtml = "";
+        if (st.error) {
+          bodyHtml = `<div class="err-box">⚠️ ${st.error}</div>`;
+        } else if (st.hasWattmeter) {
+          bodyHtml = `
+            <div class="metrics">
+              <div><div class="metric-label">Potência</div><div class="metric-val">${st.powerW ?? 0} W</div></div>
+              <div><div class="metric-label">Tensão</div><div class="metric-val">${st.voltageV ?? 0} V</div></div>
+              <div><div class="metric-label">Corrente</div><div class="metric-val">${st.currentMa ?? 0} mA</div></div>
+            </div>`;
+        } else if (dev.driver === "wol") {
+          bodyHtml = `<div class="dev-meta">MAC: <code>${cfg.mac || "-"}</code> • Estado: ${isOn ? "Ligado (responde ping)" : "Desligado / Standby"}</div>`;
+        }
+
+        const cdTxt = st.countdownSec > 0 ? `<span class="badge">⏱️ ${st.countdownSec}s</span>` : "";
+
+        return `
+          <div class="card">
+            <div class="card-top">
+              <div>
+                <div class="dev-title"><span class="dot ${online ? "on" : "off"}"></span> ${dev.name}</div>
+                <div class="dev-meta">
+                  ${driverBadge(dev.driver)}
+                  <span class="badge">${dev.room || "Geral"}</span>
+                  <span>${ipTxt}</span>
+                  ${cdTxt}
+                </div>
+              </div>
+              <button class="power-btn ${isOn ? "is-on" : "is-off"}" title="${dev.driver === "wol" ? "Enviar Wake-on-LAN" : "Ligar / Desligar"}" onclick="togglePower('${dev.id}', ${!isOn})">⏻</button>
+            </div>
+            ${bodyHtml}
+            <div class="card-footer">
+              <div style="display:flex;gap:6px;">
+                ${dev.driver === "tuya_local" ? `<button class="small-btn" onclick="setTimer('${dev.id}')">⏱️ Timer</button>` : ""}
+                <button class="small-btn" onclick="openModal('${dev.id}')">⚙️ Editar</button>
+              </div>
+              <button class="small-btn danger" onclick="deleteDevice('${dev.id}')">🗑️</button>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function renderDiscovered() {
+      const grid = document.getElementById("discoveredGrid");
+      if (!discovered.length) {
+        grid.innerHTML = `<div class="empty">Nenhum broadcast Tuya ouvido ainda. Clique em <strong>🔍 Descobrir na Rede</strong>.</div>`;
+        return;
+      }
+      grid.innerHTML = discovered.map(d => `
+        <div class="card">
+          <div class="dev-title">${d.ip} <span class="badge local">v${d.version}</span></div>
+          <div class="dev-meta">ID: <code>${d.id}</code></div>
+          <div class="card-footer">
+            <span class="badge">${d.registered ? "✅ Já cadastrado" : "Novo na rede"}</span>
+            ${!d.registered ? `<button class="small-btn primary" onclick="addFromDiscovered('${d.id}','${d.ip}','${d.version}')">➕ Adicionar</button>` : ""}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderApiDocs() {
+      const sampleId = devices[0]?.id || "<DEVICE_ID>";
+      document.getElementById("apiDocs").textContent =
+`# 1. Listar todos os dispositivos + status em tempo real
+curl ${origin}/api/devices
+
+# 2. Consultar status (Watts, Volts, ON/OFF) de um dispositivo
+curl ${origin}/api/devices/${sampleId}/status
+
+# 3. Ligar ou desligar um dispositivo
+curl -X POST ${origin}/api/devices/${sampleId}/set \\
+  -H "Content-Type: application/json" \\
+  -d '{"power": true}'
+
+# 4. Armar timer interno (countdown em segundos)
+curl -X POST ${origin}/api/devices/${sampleId}/set \\
+  -H "Content-Type: application/json" \\
+  -d '{"countdown": 90}'
+
+# 5. Forçar descoberta de IPs na rede local (UDP)
+curl -X POST ${origin}/api/discover`;
+    }
+
+    async function togglePower(id, targetOn) {
+      try {
+        await api(`/api/devices/${id}/set`, { method: "POST", body: JSON.stringify({ power: targetOn }) });
+        toast("Comando enviado com sucesso!", "ok");
+        setTimeout(() => loadAll(true), 400);
+      } catch (e) {
+        toast("Erro ao acionar: " + e.message, "err");
+      }
+    }
+
+    async function setTimer(id) {
+      const sec = prompt("Segundos para o timer interno da tomada (0 para cancelar):", "90");
+      if (sec === null) return;
+      const val = parseInt(sec, 10);
+      if (isNaN(val) || val < 0) return toast("Valor inválido", "err");
+      try {
+        await api(`/api/devices/${id}/set`, { method: "POST", body: JSON.stringify({ countdown: val }) });
+        toast(`Timer definido para ${val}s!`, "ok");
+        setTimeout(() => loadAll(true), 400);
+      } catch (e) {
+        toast("Erro no timer: " + e.message, "err");
+      }
+    }
+
+    async function runDiscover() {
+      const btn = document.getElementById("btnDiscover");
+      btn.disabled = true;
+      btn.textContent = "🔍 Escaneando...";
+      try {
+        const res = await api("/api/discover", { method: "POST", body: JSON.stringify({ waitSec: 4 }) });
+        toast(`${(res.discovered || []).length} dispositivo(s) encontrado(s) na LAN!`, "ok");
+        await loadAll(true);
+      } catch (e) {
+        toast("Erro no scan: " + e.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔍 Descobrir na Rede";
+      }
+    }
+
+    async function runCloudSync() {
+      const btn = document.getElementById("btnSync");
+      btn.disabled = true;
+      btn.textContent = "☁️ Importando...";
+      try {
+        const res = await api("/api/providers/tuya-cloud/sync", { method: "POST", body: "{}" });
+        toast(`Importados ${res.count} dispositivo(s) + local_key (fonte: ${res.source})!`, "ok");
+        await loadAll(true);
+      } catch (e) {
+        toast("Tuya Cloud: " + e.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "☁️ Importar Chaves Tuya";
+      }
+    }
+
+    function addFromDiscovered(id, ip, version) {
+      openModal();
+      document.getElementById("fId").value = id;
+      document.getElementById("fName").value = "Tomada " + id.slice(-4);
+      document.getElementById("fDriver").value = "tuya_local";
+      toggleDriverFields();
+      document.getElementById("fIp").value = ip;
+      document.getElementById("fVersion").value = version;
+    }
+
+    function openModal(editId = null) {
+      const modal = document.getElementById("devModal");
+      document.getElementById("devForm").reset();
+      document.getElementById("fId").readOnly = false;
+      if (editId) {
+        const dev = devices.find(d => d.id === editId);
+        if (!dev) return;
+        document.getElementById("modalTitle").textContent = "Editar Dispositivo";
+        document.getElementById("fId").value = dev.id;
+        document.getElementById("fId").readOnly = true;
+        document.getElementById("fName").value = dev.name || "";
+        document.getElementById("fRoom").value = dev.room || "Geral";
+        document.getElementById("fDriver").value = dev.driver || "tuya_local";
+        const cfg = dev.config || {};
+        document.getElementById("fIp").value = cfg.ip || "";
+        document.getElementById("fVersion").value = cfg.version || "3.4";
+        document.getElementById("fLocalKey").value = cfg.hasLocalKey ? "***" : "";
+        document.getElementById("fMac").value = cfg.mac || "";
+        document.getElementById("fWolIp").value = cfg.ip || "";
+        document.getElementById("fOnUrl").value = cfg.onUrl || "";
+        document.getElementById("fOffUrl").value = cfg.offUrl || "";
+        document.getElementById("fStatusUrl").value = cfg.statusUrl || "";
+      } else {
+        document.getElementById("modalTitle").textContent = "Novo Dispositivo";
+      }
+      toggleDriverFields();
+      modal.showModal();
+    }
+
+    async function saveDevice(ev) {
+      ev.preventDefault();
+      const drv = document.getElementById("fDriver").value;
+      const cfg = {};
+      if (drv === "tuya_local") {
+        cfg.ip = document.getElementById("fIp").value.trim();
+        cfg.version = document.getElementById("fVersion").value.trim() || "3.4";
+        cfg.localKey = document.getElementById("fLocalKey").value.trim();
+      } else if (drv === "wol") {
+        cfg.mac = document.getElementById("fMac").value.trim();
+        cfg.ip = document.getElementById("fWolIp").value.trim();
+      } else if (drv === "http") {
+        cfg.onUrl = document.getElementById("fOnUrl").value.trim();
+        cfg.offUrl = document.getElementById("fOffUrl").value.trim();
+        cfg.statusUrl = document.getElementById("fStatusUrl").value.trim();
+      }
+      const payload = {
+        id: document.getElementById("fId").value.trim(),
+        name: document.getElementById("fName").value.trim(),
+        room: document.getElementById("fRoom").value.trim() || "Geral",
+        driver: drv,
+        config: cfg,
+      };
+      try {
+        await api("/api/devices", { method: "POST", body: JSON.stringify(payload) });
+        document.getElementById("devModal").close();
+        toast("Dispositivo salvo!", "ok");
+        await loadAll(true);
+      } catch (e) {
+        toast("Erro ao salvar: " + e.message, "err");
+      }
+    }
+
+    async function deleteDevice(id) {
+      if (!confirm("Remover este dispositivo da Central IoT?")) return;
+      try {
+        await api(`/api/devices/${id}`, { method: "DELETE" });
+        toast("Dispositivo removido.", "ok");
+        await loadAll();
+      } catch (e) {
+        toast("Erro ao remover: " + e.message, "err");
+      }
+    }
+
+    loadAll();
+    setInterval(() => { if (!document.hidden) loadAll(false); }, 6000);
+  </script>
+</body>
+</html>

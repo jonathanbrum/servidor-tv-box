@@ -1,0 +1,17 @@
+[Unit]
+Description=Central IoT — Gateway Local Genérico (Tuya LAN, WoL, HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/iot-hub
+ExecStart=/opt/iot-hub/.venv/bin/python /opt/iot-hub/iot_hub.py
+Environment=IOT_HUB_PORT=1889
+Environment=IOT_HUB_DATA=/etc/iot-hub/devices.json
+Restart=always
+RestartSec=3
+MemoryMax=55M
+
+[Install]
+WantedBy=multi-user.target

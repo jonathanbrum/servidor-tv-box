@@ -36,6 +36,18 @@
     "notas": "Modo Seguro: desliga o Linux (poweroff) e corta a energia da Tomadinha 90s depois."
   },
   {
+    "id": "central_iot",
+    "nome": "Central IoT (Gateway Local)",
+    "icone": "🔌",
+    "categoria": "Automação",
+    "status": "online",
+    "descricao": "Gateway local genérico (100% LAN, sem nuvem) para tomadas inteligentes Tuya, Wake-on-LAN e webhooks HTTP (Shelly/Tasmota/ESPHome).",
+    "detalhes": "Porta 1889 | Python + tinytuya | ~21 MB RAM | API REST Local",
+    "url_local": "http://tvbox.local:1889",
+    "url_publica": "",
+    "notas": "Integra automaticamente com o Monitor (:1888) e descobre IPs na LAN via UDP."
+  },
+  {
     "id": "filebrowser",
     "nome": "File Browser (Drive Pessoal)",
     "icone": "📁",
