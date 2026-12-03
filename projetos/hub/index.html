@@ -170,6 +170,78 @@
             border-color: var(--border-hover);
         }
 
+        .btn-danger {
+            background: rgba(244, 63, 94, 0.14);
+            color: #fb7185;
+            border-color: rgba(244, 63, 94, 0.42);
+        }
+
+        .btn-danger:hover {
+            background: rgba(244, 63, 94, 0.24);
+            border-color: #f43f5e;
+            color: #fff;
+            transform: translateY(-1px);
+        }
+
+        .btn-danger-solid {
+            background: linear-gradient(135deg, #e11d48, #be123c);
+            color: #fff;
+            border-color: #fb7185;
+            box-shadow: 0 4px 14px rgba(225, 29, 72, 0.35);
+        }
+
+        .btn-danger-solid:hover:not(:disabled) {
+            background: linear-gradient(135deg, #f43f5e, #e11d48);
+            transform: translateY(-1px);
+        }
+
+        .btn-danger-solid:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .power-checklist {
+            background: rgba(244, 63, 94, 0.08);
+            border: 1px solid rgba(244, 63, 94, 0.25);
+            border-radius: 10px;
+            padding: 0.85rem 1rem;
+            margin-bottom: 1.1rem;
+            font-size: 0.82rem;
+            color: #cbd5e1;
+        }
+
+        .power-checklist ul {
+            margin: 0.45rem 0 0 1.1rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.25rem;
+        }
+
+        .power-alert {
+            display: none;
+            background: rgba(244, 63, 94, 0.15);
+            border: 1px solid rgba(244, 63, 94, 0.45);
+            color: #fda4af;
+            border-radius: 8px;
+            padding: 0.65rem 0.85rem;
+            font-size: 0.82rem;
+            margin-bottom: 1rem;
+        }
+
+        .power-alert.show {
+            display: block;
+        }
+
+        .power-success-box {
+            text-align: center;
+            padding: 1.25rem 0.5rem;
+        }
+
+        .power-success-box .power-icon-big {
+            font-size: 2.8rem;
+            margin-bottom: 0.65rem;
+        }
+
         /* Main Container */
         main {
             max-width: 1400px;
@@ -761,6 +833,12 @@
                     <span class="pulse-dot"></span>
                     <span id="detectedHostText">Rede Local</span>
                 </div>
+                <a href="/wol/" class="btn" style="background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.4); color: #34d399;" title="Abrir Central Wake-on-LAN (Ligar PC)">
+                    ⚡ Wake-on-LAN (PC)
+                </a>
+                <button class="btn btn-danger" onclick="openPowerModal()" title="Desligar a TV Box com segurança (igual ao botão Power do controle remoto)">
+                    ⏻ Desligar TV Box
+                </button>
                 <button class="btn btn-secondary" onclick="exportData()" title="Fazer backup dos projetos em JSON">
                     💾 Backup
                 </button>
@@ -773,6 +851,28 @@
 
     <!-- Main Content -->
     <main>
+        <!-- Widget Rápido Wake-on-LAN -->
+        <div id="wolQuickBar" style="background: linear-gradient(135deg, rgba(19, 28, 46, 0.95), rgba(15, 23, 42, 0.9)); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 14px; padding: 0.9rem 1.25rem; margin-bottom: 1.25rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 0.85rem;">
+                <div style="width: 42px; height: 42px; border-radius: 11px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); display: flex; align-items: center; justify-content: center; font-size: 1.35rem;">⚡</div>
+                <div>
+                    <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+                        <strong style="color: #fff; font-size: 0.95rem;">Wake-on-LAN &bull; JonathanPC</strong>
+                        <span id="hubWolBadge" style="font-size: 0.72rem; font-weight: 700; padding: 0.18rem 0.6rem; border-radius: 999px; background: rgba(100, 116, 139, 0.2); color: #94a3b8; border: 1px solid rgba(100, 116, 139, 0.35);">🔒 Protegido por Senha</span>
+                    </div>
+                    <span id="hubWolSub" style="font-size: 0.78rem; color: var(--text-muted);">Ligue seu computador remotamente pela LAN ou Tailscale Funnel e veja se está ligado em tempo real.</span>
+                </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+                <button class="btn" id="hubWolQuickBtn" onclick="hubQuickWake()" style="background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none; padding: 0.5rem 0.95rem;">
+                    ⚡ Ligar Meu PC Agora
+                </button>
+                <a href="/wol/" class="btn btn-secondary" style="padding: 0.5rem 0.85rem;">
+                    🖥️ Abrir App WoL
+                </a>
+            </div>
+        </div>
+
         <!-- Toolbar -->
         <div class="toolbar">
             <div class="toolbar-top">
@@ -901,6 +1001,89 @@
                     </div>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- Modal Desligamento Seguro da TV Box -->
+    <div class="modal-overlay" id="powerModal" onclick="if (event.target === this) closePowerModal()">
+        <div class="modal-content" style="max-width: 470px;">
+            <div class="modal-header">
+                <h2 id="powerModalTitle">⏻ Desligar TV Box</h2>
+                <button class="modal-close-btn" onclick="closePowerModal()">&times;</button>
+            </div>
+
+            <!-- Erro Inline -->
+            <div class="power-alert" id="powerAlert"></div>
+
+            <!-- View 1: Confirmar Desligamento -->
+            <form id="powerShutdownForm" onsubmit="handlePowerShutdown(event)">
+                <div class="power-checklist">
+                    <strong style="color: #fda4af;">📡 Rotina idêntica ao Controle Remoto IR:</strong>
+                    <ul>
+                        <li>🔴 Acende o <strong>LED frontal Vermelho</strong> (Standby)</li>
+                        <li>🔌 Aciona o <strong>hook da Tomadinha Tuya</strong> (corte automático em 90s)</li>
+                        <li>💾 Executa <code>sync</code> duplo + <em>spin-down</em> seguro do HD + <code>poweroff</code></li>
+                    </ul>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" style="display: flex; justify-content: space-between; align-items: center;">
+                        <span>🔒 Senha de Confirmação *</span>
+                        <span id="powerModeBadge" style="font-size: 0.72rem; color: var(--text-muted); font-weight: 500;">Carregando...</span>
+                    </label>
+                    <input type="password" class="form-input" id="powerPasswordInput" placeholder="Digite a senha para desligar..." autocomplete="current-password" required>
+                </div>
+
+                <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem;">
+                    <button type="button" class="btn btn-secondary" style="font-size: 0.78rem; padding: 0.45rem 0.75rem;" onclick="openPowerPwdView()">
+                        🔑 Alterar Senha
+                    </button>
+                    <div style="display: flex; gap: 0.6rem; margin-left: auto;">
+                        <button type="button" class="btn btn-secondary" onclick="closePowerModal()">Cancelar</button>
+                        <button type="submit" class="btn btn-danger-solid" id="btnConfirmShutdown">⏻ Desligar Agora</button>
+                    </div>
+                </div>
+            </form>
+
+            <!-- View 2: Configurar / Alterar Senha -->
+            <form id="powerPwdForm" style="display: none;" onsubmit="handleSavePowerPwd(event)">
+                <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 1rem;">
+                    Você pode usar a <strong>mesma senha do Wake-on-LAN</strong> (padrão) ou definir uma <strong>senha própria</strong> exclusiva para o desligamento.
+                </p>
+
+                <div class="form-group">
+                    <label class="form-label">Senha Atual *</label>
+                    <input type="password" class="form-input" id="powerCurPwd" placeholder="Senha atual (WoL ou própria)" autocomplete="current-password" required>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label">Nova Senha Própria (mín. 4 caracteres)</label>
+                    <input type="password" class="form-input" id="powerNewPwd" placeholder="Digite a nova senha..." autocomplete="new-password">
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label">Confirmar Nova Senha</label>
+                    <input type="password" class="form-input" id="powerNewPwdConfirm" placeholder="Repita a nova senha..." autocomplete="new-password">
+                </div>
+
+                <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem;">
+                    <button type="button" class="btn btn-secondary" onclick="backToPowerShutdown()">← Voltar</button>
+                    <div style="display: flex; gap: 0.5rem; margin-left: auto;">
+                        <button type="button" id="btnUseWolPwd" class="btn btn-secondary" style="display: none; font-size: 0.78rem;" onclick="handleUseWolPwd()">Usar senha WoL</button>
+                        <button type="submit" class="btn btn-primary" id="btnSavePowerPwd">💾 Salvar Senha</button>
+                    </div>
+                </div>
+            </form>
+
+            <!-- View 3: Desligamento em andamento -->
+            <div id="powerSuccessView" class="power-success-box" style="display: none;">
+                <div class="power-icon-big">🛑</div>
+                <h3 style="color: #fff; margin-bottom: 0.45rem;">Desligamento Seguro Iniciado!</h3>
+                <p id="powerSuccessMsg" style="font-size: 0.86rem; color: var(--text-muted); margin-bottom: 1.1rem;">
+                    O LED frontal ficou vermelho, o timer da tomada Tuya foi armado e o Linux está encerrando com segurança.
+                </p>
+                <button type="button" class="btn btn-secondary" onclick="closePowerModal()">Fechar</button>
+            </div>
         </div>
     </div>
 
@@ -1372,6 +1555,265 @@
 
         // Inicia
         loadProjects();
+
+        // Integração Rápida com Wake-on-LAN no topo do Hub
+        const WOL_PIN_KEY = "tvbox_wol_pin_v1";
+        async function hubCheckWolStatus() {
+            const savedPin = localStorage.getItem(WOL_PIN_KEY) || sessionStorage.getItem(WOL_PIN_KEY) || "";
+            const badge = document.getElementById("hubWolBadge");
+            const sub = document.getElementById("hubWolSub");
+            if (!savedPin || !badge) return;
+            try {
+                const res = await fetch(`/api/wol/status?pin=${encodeURIComponent(savedPin)}&_t=${Date.now()}`);
+                if (res.status !== 200) return;
+                const data = await res.json();
+                if (data.ok && data.devices && data.devices.length) {
+                    const pc = data.devices[0];
+                    const on = pc.status && pc.status.online;
+                    if (on) {
+                        badge.style.background = "rgba(16, 185, 129, 0.15)";
+                        badge.style.color = "#34d399";
+                        badge.style.borderColor = "rgba(16, 185, 129, 0.4)";
+                        badge.textContent = "🟢 PC LIGADO";
+                        sub.textContent = `${pc.name} ativo em ${pc.status.ip || pc.ip} (${pc.mac}) via ${pc.status.method}`;
+                    } else {
+                        badge.style.background = "rgba(100, 116, 139, 0.2)";
+                        badge.style.color = "#94a3b8";
+                        badge.style.borderColor = "rgba(100, 116, 139, 0.35)";
+                        badge.textContent = "⚫ PC DESLIGADO";
+                        sub.textContent = `${pc.name} (${pc.ip} / ${pc.mac}) pronto para receber Magic Packet UDP`;
+                    }
+                }
+            } catch (_) {}
+        }
+
+        async function hubQuickWake() {
+            let pin = localStorage.getItem(WOL_PIN_KEY) || sessionStorage.getItem(WOL_PIN_KEY) || "";
+            if (!pin) {
+                pin = prompt("🔒 Digite a senha fixa do Wake-on-LAN para ligar o PC:");
+                if (!pin) return;
+            }
+            try {
+                const res = await fetch("/api/wol/wake", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ pin: pin.trim(), id: "jonathan_pc" })
+                });
+                const data = await res.json();
+                if (res.status === 200 && data.ok) {
+                    localStorage.setItem(WOL_PIN_KEY, pin.trim());
+                    showToast("⚡ Magic Packet enviado para JonathanPC!");
+                    const badge = document.getElementById("hubWolBadge");
+                    if (badge) {
+                        badge.style.background = "rgba(245, 158, 11, 0.18)";
+                        badge.style.color = "#fbbf24";
+                        badge.textContent = "🟡 ACORDANDO PC...";
+                    }
+                    setTimeout(hubCheckWolStatus, 4000);
+                    setTimeout(hubCheckWolStatus, 9000);
+                } else {
+                    localStorage.removeItem(WOL_PIN_KEY);
+                    showToast("❌ " + (data.error || "Senha incorreta!"));
+                }
+            } catch (err) {
+                showToast("Erro ao comunicar com o Wake-on-LAN.");
+            }
+        }
+
+        hubCheckWolStatus();
+        setInterval(hubCheckWolStatus, 10000);
+
+        // ====================================================================
+        // Desligamento Seguro da TV Box (Idêntico ao Controle Remoto IR)
+        // ====================================================================
+        let powerCustomConfigured = false;
+
+        function setPowerAlert(msg) {
+            const el = document.getElementById("powerAlert");
+            if (!msg) {
+                el.classList.remove("show");
+                el.textContent = "";
+            } else {
+                el.textContent = "⚠️ " + msg;
+                el.classList.add("show");
+            }
+        }
+
+        async function refreshPowerStatus() {
+            const badge = document.getElementById("powerModeBadge");
+            try {
+                const res = await fetch("/api/hub/power/status?_t=" + Date.now());
+                const data = await res.json();
+                if (res.ok && data.ok) {
+                    powerCustomConfigured = !!data.custom_configured;
+                    if (badge) {
+                        badge.textContent = powerCustomConfigured ? "🔐 Senha própria" : "⚡ Mesma senha do WoL";
+                    }
+                    const btnWol = document.getElementById("btnUseWolPwd");
+                    if (btnWol) btnWol.style.display = powerCustomConfigured ? "inline-flex" : "none";
+                    return;
+                }
+            } catch (_) {}
+            if (badge) badge.textContent = "🔒 Protegido";
+        }
+
+        function openPowerModal() {
+            setPowerAlert("");
+            document.getElementById("powerModalTitle").textContent = "⏻ Desligar TV Box";
+            document.getElementById("powerShutdownForm").style.display = "block";
+            document.getElementById("powerPwdForm").style.display = "none";
+            document.getElementById("powerSuccessView").style.display = "none";
+            document.getElementById("powerPasswordInput").value = "";
+            const btn = document.getElementById("btnConfirmShutdown");
+            btn.disabled = false;
+            btn.textContent = "⏻ Desligar Agora";
+            document.getElementById("powerModal").classList.add("active");
+            refreshPowerStatus();
+            setTimeout(() => document.getElementById("powerPasswordInput").focus(), 60);
+        }
+
+        function closePowerModal() {
+            document.getElementById("powerModal").classList.remove("active");
+        }
+
+        function openPowerPwdView() {
+            setPowerAlert("");
+            document.getElementById("powerModalTitle").textContent = "🔑 Senha de Desligamento";
+            document.getElementById("powerShutdownForm").style.display = "none";
+            document.getElementById("powerPwdForm").style.display = "block";
+            document.getElementById("powerSuccessView").style.display = "none";
+            document.getElementById("powerCurPwd").value = "";
+            document.getElementById("powerNewPwd").value = "";
+            document.getElementById("powerNewPwdConfirm").value = "";
+            const btnWol = document.getElementById("btnUseWolPwd");
+            if (btnWol) btnWol.style.display = powerCustomConfigured ? "inline-flex" : "none";
+            setTimeout(() => document.getElementById("powerCurPwd").focus(), 60);
+        }
+
+        function backToPowerShutdown() {
+            setPowerAlert("");
+            document.getElementById("powerModalTitle").textContent = "⏻ Desligar TV Box";
+            document.getElementById("powerShutdownForm").style.display = "block";
+            document.getElementById("powerPwdForm").style.display = "none";
+            setTimeout(() => document.getElementById("powerPasswordInput").focus(), 60);
+        }
+
+        async function handlePowerShutdown(e) {
+            e.preventDefault();
+            setPowerAlert("");
+            const pwdInput = document.getElementById("powerPasswordInput");
+            const password = pwdInput.value.trim();
+            if (!password) {
+                setPowerAlert("Digite a senha para confirmar o desligamento.");
+                return;
+            }
+            const btn = document.getElementById("btnConfirmShutdown");
+            btn.disabled = true;
+            btn.textContent = "⏳ Desligando...";
+
+            try {
+                const res = await fetch("/api/hub/power/shutdown", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ password })
+                });
+                const data = await res.json();
+                if (res.ok && data.ok) {
+                    document.getElementById("powerShutdownForm").style.display = "none";
+                    document.getElementById("powerSuccessMsg").textContent =
+                        data.message || "Desligamento seguro iniciado! LED vermelho aceso e tomada Tuya armada.";
+                    document.getElementById("powerSuccessView").style.display = "block";
+                    showToast("🛑 Desligando a TV Box com segurança...");
+                } else {
+                    setPowerAlert(data.error || "Senha incorreta!");
+                    pwdInput.value = "";
+                    pwdInput.focus();
+                    btn.disabled = false;
+                    btn.textContent = "⏻ Desligar Agora";
+                }
+            } catch (err) {
+                setPowerAlert("Erro de conexão com a TV Box. Verifique se o serviço está ativo.");
+                btn.disabled = false;
+                btn.textContent = "⏻ Desligar Agora";
+            }
+        }
+
+        async function handleSavePowerPwd(e) {
+            e.preventDefault();
+            setPowerAlert("");
+            const current_password = document.getElementById("powerCurPwd").value.trim();
+            const new_password = document.getElementById("powerNewPwd").value.trim();
+            const confirm_pwd = document.getElementById("powerNewPwdConfirm").value.trim();
+
+            if (!current_password) {
+                setPowerAlert("Informe a senha atual.");
+                return;
+            }
+            if (new_password.length < 4) {
+                setPowerAlert("A nova senha deve ter pelo menos 4 caracteres.");
+                return;
+            }
+            if (new_password !== confirm_pwd) {
+                setPowerAlert("A confirmação da nova senha não confere.");
+                return;
+            }
+
+            const btn = document.getElementById("btnSavePowerPwd");
+            btn.disabled = true;
+            try {
+                const res = await fetch("/api/hub/power/password", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ current_password, new_password, use_wol: false })
+                });
+                const data = await res.json();
+                if (res.ok && data.ok) {
+                    showToast("🔐 " + (data.message || "Senha própria salva!"));
+                    await refreshPowerStatus();
+                    backToPowerShutdown();
+                } else {
+                    setPowerAlert(data.error || "Não foi possível salvar a senha.");
+                }
+            } catch (_) {
+                setPowerAlert("Erro ao comunicar com o servidor.");
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function handleUseWolPwd() {
+            setPowerAlert("");
+            const current_password = document.getElementById("powerCurPwd").value.trim();
+            if (!current_password) {
+                setPowerAlert("Digite sua senha atual acima para voltar a usar a senha do Wake-on-LAN.");
+                document.getElementById("powerCurPwd").focus();
+                return;
+            }
+            try {
+                const res = await fetch("/api/hub/power/password", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ current_password, use_wol: true })
+                });
+                const data = await res.json();
+                if (res.ok && data.ok) {
+                    showToast("⚡ " + (data.message || "Voltando para a senha do Wake-on-LAN!"));
+                    await refreshPowerStatus();
+                    backToPowerShutdown();
+                } else {
+                    setPowerAlert(data.error || "Senha atual incorreta.");
+                }
+            } catch (_) {
+                setPowerAlert("Erro ao comunicar com o servidor.");
+            }
+        }
+
+        document.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape") {
+                closePowerModal();
+                closeModal();
+            }
+        });
     </script>
 </body>
 </html>

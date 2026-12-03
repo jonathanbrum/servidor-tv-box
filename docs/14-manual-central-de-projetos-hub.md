@@ -82,13 +82,31 @@ Você não precisa mexer em arquivos nem digitar comandos no terminal para cadas
 
 ---
 
-## ⚙️ 5. Arquitetura Técnica (0 MB de RAM Extra)
+## ⏻ 5. Desligamento Seguro da TV Box (Idêntico ao Controle Remoto IR)
+
+Diferente do botão de desligar do CasaOS (que apenas encerra o Linux sem acionar o LED de standby nem a tomadinha inteligente), a Central de Projetos possui no cabeçalho o botão vermelho **`⏻ Desligar TV Box`** protegido por senha.
+
+Ao confirmar a senha no modal, o Hub chama via proxy interno do PocketBase (`/api/hub/power/shutdown`) exatamente a mesma ação **`act-poweroff`** executada pelo botão **Power** do controle remoto físico (`tvbox-remote-hub.py` na porta `1886`):
+
+1. 🔴 **LED Frontal Vermelho:** Comuta o pino `PH5` (GPIO 229) para `0`, acendendo a luz vermelha de *Standby*.
+2. 🔌 **Hook da Tomadinha Tuya:** Aciona `POST http://127.0.0.1:1888/api/monitor/shutdown/hook` para armar o timer (`countdown_1`, padrão `90s`) que corta a energia da TV Box após o desligamento.
+3. 💾 **Encerramento Limpo:** Executa `sync` duplo, estacionamento seguro do HD (`sdparm` / `hdparm`) e `systemctl poweroff`.
+
+### 🔐 Senha de Confirmação
+* Por padrão, o modal aceita a **mesma senha do Wake-on-LAN** já configurada na TV Box (validada internamente em `http://127.0.0.1:1888/api/monitor/wol/auth`).
+* Caso prefira uma senha separada exclusiva para desligar, clique em **`🔑 Alterar Senha`** dentro do próprio modal — a senha própria é salva com hash PBKDF2-SHA256 em `/etc/tvbox-remote/power_auth.json` (`chmod 600`), podendo também retornar à senha do Wake-on-LAN a qualquer momento.
+* Como passa pelo proxy do PocketBase, funciona tanto na rede local (`http://tvbox.local:8090/hub/`) quanto remotamente via Tailscale Funnel (`https://<SEU_TAILNET>.ts.net:8443/hub/`).
+
+---
+
+## ⚙️ 6. Arquitetura Técnica (0 MB de RAM Extra)
 
 ```mermaid
 flowchart TD
     CasaOS["🏠 CasaOS Dashboard<br>(http://<IP_DA_TV_BOX>)"] -- "Atalho Web" --> Hub["🚀 Central de Projetos<br>(pb_public/hub/index.html)"]
-    Hub -- "0 MB RAM Extra<br>(Servido pelo PocketBase)" --> Browser["💻 Navegador do Usuário<br>(Rede Local)"]
+    Hub -- "0 MB RAM Extra<br>(Servido pelo PocketBase)" --> Browser["💻 Navegador do Usuário<br>(Rede Local / Tailscale)"]
     Hub <== "Persistência REST<br>GET/POST /api/hub/projetos" ==> PB["⚡ PocketBase (:8090)<br>/pb_hooks/hub.pb.js<br>/pb_data/hub_projetos.json"]
+    PB -- "Proxy Poweroff<br>/api/hub/power/*" --> Remote["📡 tvbox-remote-hub (:1886)<br>act-poweroff (LED + Tuya + poweroff)"]
 ```
 
 * **Front-end:** Arquivo HTML5 único (`/DATA/AppData/pocketbase/pb_public/hub/index.html`), responsivo, estilizado em *dark mode* nativo com tipografia moderna.

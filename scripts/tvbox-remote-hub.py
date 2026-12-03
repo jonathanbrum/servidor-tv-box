@@ -17,6 +17,11 @@ import threading
 import subprocess
 import socket
 import glob
+import hashlib
+import hmac
+import secrets
+import urllib.request
+import urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
@@ -27,7 +32,71 @@ except ImportError:
     HAS_GPIOD = False
 
 CONFIG_FILE = "/etc/tvbox-remote/config.json"
+POWER_AUTH_FILE = "/etc/tvbox-remote/power_auth.json"
 LED_PIN = 229  # Pino PH5 do SoC Allwinner H313
+
+
+def has_custom_power_password():
+    return os.path.exists(POWER_AUTH_FILE)
+
+
+def verify_wol_password(pin):
+    if not pin:
+        return False
+    try:
+        payload = json.dumps({"pin": str(pin)}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:1888/api/monitor/wol/auth",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            if resp.status == 200:
+                res_data = json.loads(resp.read().decode("utf-8", errors="ignore") or "{}")
+                return bool(res_data.get("ok") and res_data.get("authenticated"))
+    except urllib.error.HTTPError:
+        return False
+    except Exception as e:
+        print(f"[RemoteHub] Aviso ao validar senha WoL: {e}")
+    return False
+
+
+def verify_power_password(password):
+    pwd = str(password or "").strip()
+    if not pwd:
+        return False
+    if os.path.exists(POWER_AUTH_FILE):
+        try:
+            with open(POWER_AUTH_FILE, "r", encoding="utf-8") as f:
+                auth = json.load(f)
+            salt = bytes.fromhex(auth.get("salt", ""))
+            expected = auth.get("hash", "")
+            if not salt or not expected:
+                return False
+            derived = hashlib.pbkdf2_hmac("sha256", pwd.encode("utf-8"), salt, 120000).hex()
+            return hmac.compare_digest(derived, expected)
+        except Exception as e:
+            print(f"[RemoteHub] Erro ao ler power_auth.json: {e}")
+            return False
+    return verify_wol_password(pwd)
+
+
+def save_custom_power_password(new_password):
+    salt = secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac("sha256", str(new_password).strip().encode("utf-8"), salt, 120000).hex()
+    os.makedirs(os.path.dirname(POWER_AUTH_FILE), exist_ok=True)
+    with open(POWER_AUTH_FILE, "w", encoding="utf-8") as f:
+        json.dump({"salt": salt.hex(), "hash": derived}, f, indent=2)
+    try:
+        os.chmod(POWER_AUTH_FILE, 0o600)
+    except Exception:
+        pass
+
+
+def clear_custom_power_password():
+    if os.path.exists(POWER_AUTH_FILE):
+        os.remove(POWER_AUTH_FILE)
 
 def find_ir_device():
     """Detecta dinamicamente o arquivo /dev/input/eventX do sensor sunxi-ir."""
@@ -2605,6 +2674,20 @@ class RemoteHubHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
 
+        elif parsed.path == "/api/power/status":
+            custom_cfg = has_custom_power_password()
+            body = json.dumps({
+                "ok": True,
+                "custom_configured": custom_cfg,
+                "mode": "custom" if custom_cfg else "wol"
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
         elif parsed.path == "/api/events":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -2752,6 +2835,84 @@ class RemoteHubHandler(BaseHTTPRequestHandler):
                 msg = f"Erro no controle de LED: {e}"
 
             resp = json.dumps({"status": "ok", "msg": msg}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(resp)
+
+        elif parsed.path == "/api/power/shutdown":
+            pwd = str(data.get("password", "")).strip()
+            if not verify_power_password(pwd):
+                time.sleep(0.35)
+                resp = json.dumps({"ok": False, "error": "Senha incorreta!"}).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
+            threading.Thread(
+                target=run_action_by_id,
+                args=("act-poweroff", "Botão Hub Web", "HUB"),
+                daemon=True
+            ).start()
+            resp = json.dumps({
+                "ok": True,
+                "message": "Desligamento seguro iniciado! LED vermelho aceso, hook da tomada Tuya acionado e sistema desligando..."
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(resp)
+
+        elif parsed.path == "/api/power/password":
+            cur_pwd = str(data.get("current_password", "")).strip()
+            new_pwd = str(data.get("new_password", "")).strip()
+            use_wol = bool(data.get("use_wol", False))
+
+            if not verify_power_password(cur_pwd):
+                time.sleep(0.35)
+                resp = json.dumps({"ok": False, "error": "Senha atual incorreta!"}).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
+            if use_wol:
+                clear_custom_power_password()
+                resp = json.dumps({
+                    "ok": True,
+                    "custom_configured": False,
+                    "mode": "wol",
+                    "message": "Configurado para usar a mesma senha do Wake-on-LAN!"
+                }).encode("utf-8")
+            else:
+                if len(new_pwd) < 4:
+                    resp = json.dumps({"ok": False, "error": "A nova senha deve ter pelo menos 4 caracteres."}).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(resp)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(resp)
+                    return
+                save_custom_power_password(new_pwd)
+                resp = json.dumps({
+                    "ok": True,
+                    "custom_configured": True,
+                    "mode": "custom",
+                    "message": "Senha própria de desligamento salva com sucesso!"
+                }).encode("utf-8")
+
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(resp)))
